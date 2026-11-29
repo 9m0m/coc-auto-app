@@ -15,7 +15,7 @@ import mss
 import config
 import assets
 from core.viewport import get_game_viewport, screen_to_android
-from core.vision import safe_grab, create_capture_session, make_adb_viewport_getter
+from core.vision import ADBCaptureSession, safe_grab, create_capture_session, make_adb_viewport_getter
 from core.adb_manager import ADBManager
 
 # Quản lý trạng thái nội bộ của Rally
@@ -31,11 +31,16 @@ _last_raw_vp: Optional[Tuple[int, int, int, int]] = None
 _last_pillarbox_check: float = 0.0
 _consecutive_reward_claims: int = 0
 _last_skip_log_time: float = 0.0
+_last_type_a_close_time: float = 0.0
+_last_chat_joined_sig: Optional[np.ndarray] = None
+_last_chat_joined_time: float = 0.0
 
 
 def reset_rally_state() -> None:
     """Xóa sạch bộ nhớ tạm và cooldown khi bắt đầu phiên chạy mới."""
-    global _full_tiles_cooldown, _recently_joined_tiles, _chat_failed_y_cooldown, _chat_full_cards_cooldown, _last_clicked_tile, _consecutive_reward_claims, _last_skip_log_time
+    global _full_tiles_cooldown, _recently_joined_tiles, _chat_failed_y_cooldown, _chat_full_cards_cooldown
+    global _last_clicked_tile, _consecutive_reward_claims, _last_skip_log_time
+    global _last_type_a_close_time, _last_chat_joined_sig, _last_chat_joined_time
     _full_tiles_cooldown.clear()
     _recently_joined_tiles.clear()
     _chat_failed_y_cooldown.clear()
@@ -43,6 +48,9 @@ def reset_rally_state() -> None:
     _last_clicked_tile = None
     _consecutive_reward_claims = 0
     _last_skip_log_time = 0.0
+    _last_type_a_close_time = 0.0
+    _last_chat_joined_sig = None
+    _last_chat_joined_time = 0.0
 
 
 def _sleep(seconds: float, stop_event: threading.Event, jitter: bool = True) -> bool:
@@ -179,6 +187,452 @@ def _check_and_claim_reward(sct: mss.MSS, vp: Tuple[int, int, int, int], adb: AD
     return False
 
 
+def _detect_type_a_sheet(screen_crop: np.ndarray, require_card: bool = True) -> Tuple[bool, bool, bool]:
+    """
+    Phát hiện Popup danh sách nhiều Rally (Type A, hỗ trợ cả bản thấp và bản cao Dune).
+    Trả về (is_type_a, is_high_sheet, has_any_card).
+    """
+    if screen_crop is None or screen_crop.size == 0:
+        return False, False, False
+
+    gw_h, gw_w = screen_crop.shape[:2]
+
+    # Lưu ý badge '18+ Chơi quá 180 phút' có thể đè chữ trắng lên phần trái header thấp -> kiểm tra thêm phần phải + viền tím thân bảng.
+    tab_low = screen_crop[int(gw_h * 0.15):int(gw_h * 0.22), int(gw_w * 0.03):int(gw_w * 0.40)]
+    tab_low_right = screen_crop[int(gw_h * 0.15):int(gw_h * 0.22), int(gw_w * 0.25):int(gw_w * 0.42)]
+    hdr_band_low = screen_crop[int(gw_h * 0.15):int(gw_h * 0.195), int(gw_w * 0.22):int(gw_w * 0.48)]
+    top_dim_low = screen_crop[int(gw_h * 0.09):int(gw_h * 0.14), int(gw_w * 0.20):int(gw_w * 0.80)]
+    left_margin_low = screen_crop[int(gw_h * 0.25):int(gw_h * 0.85), int(gw_w * 0.005):int(gw_w * 0.035)]
+    left_margin_purple_ratio = 0.0
+    if left_margin_low.size > 0:
+        hsv_lm = cv2.cvtColor(left_margin_low, cv2.COLOR_BGR2HSV)
+        lm_mask = cv2.inRange(hsv_lm, np.array([115, 35, 60], dtype=np.uint8), np.array([160, 220, 255], dtype=np.uint8))
+        left_margin_purple_ratio = float(np.count_nonzero(lm_mask)) / float(max(1, left_margin_low.shape[0] * left_margin_low.shape[1]))
+
+    is_low_sheet = (
+        tab_low.size > 0
+        and top_dim_low.size > 0
+        and float(np.mean(top_dim_low)) < 70.0
+        and (
+            float(np.mean(tab_low)) < 75.0
+            or (
+                left_margin_purple_ratio >= 0.55
+                and (
+                    (tab_low_right.size > 0 and float(np.mean(tab_low_right)) < 70.0)
+                    or (hdr_band_low.size > 0 and float(np.mean(hdr_band_low)) < 75.0)
+                )
+            )
+        )
+    )
+
+    tab_high = screen_crop[int(gw_h * 0.02):int(gw_h * 0.08), int(gw_w * 0.03):int(gw_w * 0.38)]
+    top_dim_high = screen_crop[int(gw_h * 0.01):int(gw_h * 0.07), int(gw_w * 0.45):int(gw_w * 0.90)]
+    purple_band_high = screen_crop[int(gw_h * 0.09):int(gw_h * 0.115), int(gw_w * 0.05):int(gw_w * 0.95)]
+    sheet_body_high = screen_crop[int(gw_h * 0.60):int(gw_h * 0.88), int(gw_w * 0.30):int(gw_w * 0.90)]
+    top_purple_ratio = 0.0
+    body_purple_ratio = 0.0
+    body_lavender_ratio = 1.0
+    if purple_band_high.size > 0 and sheet_body_high.size > 0:
+        hsv_pb = cv2.cvtColor(purple_band_high, cv2.COLOR_BGR2HSV)
+        pm_high = cv2.inRange(hsv_pb, np.array([115, 35, 60], dtype=np.uint8), np.array([160, 220, 255], dtype=np.uint8))
+        top_purple_ratio = float(np.count_nonzero(pm_high)) / float(max(1, purple_band_high.shape[0] * purple_band_high.shape[1]))
+
+        hsv_sb = cv2.cvtColor(sheet_body_high, cv2.COLOR_BGR2HSV)
+        bm_purp = cv2.inRange(hsv_sb, np.array([115, 35, 60], dtype=np.uint8), np.array([160, 220, 255], dtype=np.uint8))
+        bm_lav = cv2.inRange(hsv_sb, np.array([110, 10, 160], dtype=np.uint8), np.array([170, 75, 255], dtype=np.uint8))
+        body_pixels = float(max(1, sheet_body_high.shape[0] * sheet_body_high.shape[1]))
+        body_purple_ratio = float(np.count_nonzero(bm_purp)) / body_pixels
+        body_lavender_ratio = float(np.count_nonzero(bm_lav)) / body_pixels
+
+    is_high_sheet = (
+        not is_low_sheet
+        and tab_high.size > 0
+        and top_dim_high.size > 0
+        and np.mean(tab_high) < 155.0
+        and np.mean(top_dim_high) < 95.0
+        and top_purple_ratio >= 0.25
+        and body_purple_ratio >= 0.55
+        and body_lavender_ratio < 0.15
+    )
+    if not (is_low_sheet or is_high_sheet):
+        return False, False, False
+
+    bx1, bx2 = int(gw_w * 0.55), int(gw_w * 0.95)
+    by1, by2 = int(gw_h * 0.195), int(gw_h * 0.88)
+    min_btn_w = int(gw_w * 0.16)
+    max_btn_w = int(gw_w * 0.42)
+    min_btn_h = max(12, int(gw_h * 0.012))
+    max_btn_h = max(45, int(gw_h * 0.080))
+    min_btn_aspect = 1.8
+
+    card_crop_chk = screen_crop[by1:by2, bx1:bx2]
+    if card_crop_chk.size == 0:
+        return False, False, False
+    hsv_chk = cv2.cvtColor(card_crop_chk, cv2.COLOR_BGR2HSV)
+    green_mask_chk = cv2.inRange(hsv_chk, np.array([35, 100, 100]), np.array([85, 255, 255]))
+    grey_mask_chk = cv2.inRange(hsv_chk, np.array([0, 0, 70]), np.array([180, 60, 225]))
+
+    def _has_card_btn(mask: np.ndarray) -> bool:
+        cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for c in cnts:
+            _, _, bw, bh = cv2.boundingRect(c)
+            if min_btn_w <= bw <= max_btn_w and min_btn_h <= bh <= max_btn_h and (float(bw) / float(max(1, bh))) >= min_btn_aspect:
+                return True
+        return False
+
+    has_any_card = _has_card_btn(green_mask_chk) or _has_card_btn(grey_mask_chk)
+    if require_card and not has_any_card:
+        return False, False, False
+    return True, bool(is_high_sheet), bool(has_any_card)
+
+
+def _get_type_a_green_buttons(img_crop: np.ndarray) -> List[Tuple[int, int]]:
+    """Lấy tâm các nút xanh lá 'Tham gia' nằm trọn trong vùng danh sách nhìn thấy của Type A."""
+    if img_crop is None or img_crop.size == 0:
+        return []
+    gw_h, gw_w = img_crop.shape[:2]
+    bx1, bx2 = int(gw_w * 0.55), int(gw_w * 0.95)
+    by1_rel = float(getattr(config, "RALLY_TYPE_A_BTN_Y_MIN", 0.215))
+    by1, by2 = int(gw_h * by1_rel), int(gw_h * 0.88)
+    card_crop = img_crop[by1:by2, bx1:bx2]
+    if card_crop.size == 0:
+        return []
+
+    min_btn_w = int(gw_w * 0.16)
+    max_btn_w = int(gw_w * 0.42)
+    min_btn_h = max(12, int(gw_h * 0.012))
+    max_btn_h = max(45, int(gw_h * 0.080))
+    min_btn_aspect = 1.8
+
+    hsv_cards = cv2.cvtColor(card_crop, cv2.COLOR_BGR2HSV)
+    green_mask = cv2.inRange(hsv_cards, np.array([35, 100, 100]), np.array([85, 255, 255]))
+    contours_g, _ = cv2.findContours(green_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    btns: List[Tuple[int, int]] = []
+    for c in contours_g:
+        cx, cy, bw, bh = cv2.boundingRect(c)
+        if min_btn_w <= bw <= max_btn_w and min_btn_h <= bh <= max_btn_h and (float(bw) / float(max(1, bh))) >= min_btn_aspect:
+            btns.append((bx1 + cx + bw // 2, by1 + cy + bh // 2))
+    btns.sort(key=lambda b: b[1])
+    return btns
+
+
+def _extract_sheet_body_sig(img_crop: np.ndarray) -> Optional[np.ndarray]:
+    """Trích chữ ký 64x64 vùng danh sách thẻ để phát hiện chạm đáy hoặc đứng yên sau cuộn."""
+    if img_crop is None or img_crop.size == 0:
+        return None
+    gw_h, gw_w = img_crop.shape[:2]
+    body = img_crop[int(gw_h * 0.22):int(gw_h * 0.88), int(gw_w * 0.08):int(gw_w * 0.85)]
+    if body.size == 0:
+        return None
+    return cv2.resize(cv2.cvtColor(body, cv2.COLOR_BGR2GRAY), (64, 64), interpolation=cv2.INTER_AREA).astype(np.int16)
+
+
+def _grab_settled_type_a_frame(
+    sct: mss.MSS,
+    vp: Tuple[int, int, int, int],
+    stop_event: threading.Event,
+) -> Optional[np.ndarray]:
+    """
+    Chờ danh sách cuộn dừng hẳn quán tính (trên luồng MSS) trước khi quét nút xanh,
+    tránh trường hợp vừa nhận diện xong thì nút tiếp tục trôi mất dẫn đến click hụt.
+    """
+    settle_delay = float(getattr(config, "RALLY_TYPE_A_SETTLE_DELAY", 0.55))
+    if _sleep(settle_delay, stop_event):
+        return None
+
+    gw_l, gw_t, gw_w, gw_h = vp
+    frame = safe_grab(sct, {"left": gw_l, "top": gw_t, "width": gw_w, "height": gw_h})
+    if frame is None or _is_chat_open(frame):
+        return frame
+
+    # Chỉ kiểm tra thêm ổn định chuyển động 2 khung hình trên chụp nhanh MSS (tránh tốn ADB screencap thừa)
+    is_fast_mss = (sct is not None and not isinstance(sct, ADBCaptureSession))
+    if not is_fast_mss:
+        return frame
+
+    is_a, _, _ = _detect_type_a_sheet(frame)
+    if not is_a:
+        return frame
+
+    step_delay = float(getattr(config, "RALLY_TYPE_A_SETTLE_STEP_DELAY", 0.10))
+    diff_thresh = float(getattr(config, "RALLY_TYPE_A_SETTLE_DIFF_THRESHOLD", 1.5))
+    max_checks = int(getattr(config, "RALLY_TYPE_A_SETTLE_MAX_CHECKS", 3))
+    prev_sig = _extract_sheet_body_sig(frame)
+
+    for _ in range(max_checks):
+        if _sleep(step_delay, stop_event):
+            return None
+        next_f = safe_grab(sct, {"left": gw_l, "top": gw_t, "width": gw_w, "height": gw_h})
+        if next_f is None or _is_chat_open(next_f):
+            return next_f
+        frame = next_f
+        is_a, _, _ = _detect_type_a_sheet(frame)
+        if not is_a:
+            return frame
+        next_sig = _extract_sheet_body_sig(frame)
+        if prev_sig is not None and next_sig is not None:
+            if float(np.mean(np.abs(prev_sig - next_sig))) <= diff_thresh:
+                break
+        prev_sig = next_sig
+
+    return frame
+
+
+def _inspect_popup_card_bg(screen_crop: np.ndarray) -> Tuple[bool, np.ndarray, np.ndarray]:
+    """Kiểm tra có thẻ Popup Card (nửa dưới màn hình) đang mở hay không."""
+    gw_h, gw_w = screen_crop.shape[:2]
+    roi_card_bg = screen_crop[int(gw_h * 0.70):int(gw_h * 0.88), int(gw_w * 0.15):int(gw_w * 0.85)]
+    hsv_bg = cv2.cvtColor(roi_card_bg, cv2.COLOR_BGR2HSV)
+    card_bg_mask = (hsv_bg[:, :, 1] < 75) & (hsv_bg[:, :, 2] > 120)
+    card_ratio = float(np.count_nonzero(card_bg_mask)) / float(max(1, roi_card_bg.shape[0] * roi_card_bg.shape[1]))
+
+    roi_title = screen_crop[int(gw_h * 0.50):int(gw_h * 0.60), int(gw_w * 0.03):int(gw_w * 0.45)]
+    gray_title = cv2.cvtColor(roi_title, cv2.COLOR_BGR2GRAY)
+    tot_title = max(1, roi_title.shape[0] * roi_title.shape[1])
+    title_ratio = float(np.count_nonzero((gray_title > 25) & (gray_title < 70))) / float(tot_title)
+    title_header_found = bool(title_ratio > 0.05)
+
+    is_popup_card_open = bool((card_ratio >= 0.40) or (title_header_found and card_ratio >= 0.25))
+    return is_popup_card_open, roi_card_bg, hsv_bg
+
+
+def _handle_type_b_or_c_popup(
+    screen_crop: np.ndarray,
+    vp: Tuple[int, int, int, int],
+    adb: ADBManager,
+    stop_event: threading.Event,
+    log_cb: Optional[Callable[[str], None]] = None,
+) -> Tuple[bool, bool]:
+    """Xử lý Popup chi tiết Rally lẻ / Tấn công đất / Ảo Ảnh (Type B/C có nút Back tím góc trái dưới)."""
+    global _last_clicked_tile, _full_tiles_cooldown, _recently_joined_tiles
+    gw_l, gw_t, gw_w, gw_h = vp
+    back_x = int(gw_l + gw_w * config.RALLY_POPUP_BACK_X)
+    back_y = int(gw_t + gw_h * config.RALLY_POPUP_BACK_Y)
+
+    crop_back = screen_crop[int(gw_h * 0.88):int(gw_h * 0.98), int(gw_w * 0.04):int(gw_w * 0.16)]
+    hsv_back = cv2.cvtColor(crop_back, cv2.COLOR_BGR2HSV)
+    purple_px = int(np.count_nonzero(cv2.inRange(hsv_back, (110, 40, 40), (160, 255, 255))))
+    white_px = int(np.count_nonzero(cv2.inRange(hsv_back, (0, 0, 180), (180, 50, 255))))
+    tot_back = max(1, crop_back.shape[0] * crop_back.shape[1])
+    purple_ratio = float(purple_px) / float(tot_back)
+    white_ratio = float(white_px) / float(tot_back)
+    if not (purple_ratio >= 0.20 and white_ratio >= 0.08):
+        return False, False
+
+    bx1, bx2 = int(gw_w * 0.20), int(gw_w * 0.95)
+    by1, by2 = int(gw_h * 0.88), int(gw_h * 0.98)
+    btn_crop = screen_crop[by1:by2, bx1:bx2]
+    hsv_btn = cv2.cvtColor(btn_crop, cv2.COLOR_BGR2HSV)
+    tot_btn = max(1, btn_crop.shape[0] * btn_crop.shape[1])
+
+    yellow_ratio = float(np.count_nonzero(cv2.inRange(hsv_btn, (15, 100, 100), (35, 255, 255)))) / float(tot_btn)
+    green_ratio = float(np.count_nonzero(cv2.inRange(hsv_btn, (35, 100, 100), (85, 255, 255)))) / float(tot_btn)
+    grey_ratio = float(np.count_nonzero(cv2.inRange(hsv_btn, (0, 0, 80), (180, 40, 210)))) / float(tot_btn)
+
+    if yellow_ratio >= 0.08:
+        if _last_clicked_tile is not None:
+            cooldown = getattr(config, "RALLY_FULL_TILE_COOLDOWN", 30.0)
+            _full_tiles_cooldown[_last_clicked_tile] = time.time() + cooldown
+            if log_cb:
+                log_cb(f"Ô ({_last_clicked_tile[0]}, {_last_clicked_tile[1]}) là ô đất thường -> Bỏ qua {int(cooldown)}s")
+        _adb_tap(adb, vp, back_x, back_y, "Đóng bảng tấn công đất", log_cb)
+        _sleep(config.RALLY_DELAY_AFTER_BACK_CLICK, stop_event)
+        _last_clicked_tile = None
+        return True, False
+
+    if green_ratio >= 0.05:
+        join_btn_x = int(gw_l + gw_w * 0.72)
+        join_btn_y = int(gw_t + gw_h * 0.93)
+        _adb_tap(adb, vp, join_btn_x, join_btn_y, "Tham gia Rally lẻ", log_cb)
+        if _last_clicked_tile is not None:
+            _recently_joined_tiles[_last_clicked_tile] = time.time() + getattr(config, "RALLY_JOINED_COOLDOWN", 30.0)
+        _sleep(0.4, stop_event)
+        _adb_tap(adb, vp, back_x, back_y, "Bấm Back về Map", log_cb)
+        _sleep(config.RALLY_DELAY_AFTER_BACK_CLICK, stop_event)
+        _last_clicked_tile = None
+        return True, True
+
+    if grey_ratio >= 0.04:
+        if _last_clicked_tile is not None:
+            cooldown = getattr(config, "RALLY_FULL_TILE_COOLDOWN", 30.0)
+            _full_tiles_cooldown[_last_clicked_tile] = time.time() + cooldown
+            if log_cb:
+                log_cb(f"Rally tại ({_last_clicked_tile[0]}, {_last_clicked_tile[1]}) đang chờ chấp thuận / đã đầy -> Bấm Back về Map")
+        _adb_tap(adb, vp, back_x, back_y, "Bấm Back về Map", log_cb)
+        _sleep(config.RALLY_DELAY_AFTER_BACK_CLICK, stop_event)
+        _last_clicked_tile = None
+        return True, False
+
+    if _last_clicked_tile is not None:
+        cooldown = getattr(config, "RALLY_FULL_TILE_COOLDOWN", 30.0)
+        _full_tiles_cooldown[_last_clicked_tile] = time.time() + cooldown
+        if log_cb:
+            log_cb(f"Ô ({_last_clicked_tile[0]}, {_last_clicked_tile[1]}) không có Rally -> Bỏ qua {int(cooldown)}s")
+    _adb_tap(adb, vp, back_x, back_y, "Đóng bảng Ảo Ảnh/Cứ điểm về Map", log_cb)
+    _sleep(config.RALLY_DELAY_AFTER_BACK_CLICK, stop_event)
+    _last_clicked_tile = None
+    return True, False
+
+
+def _tap_type_a_page_buttons(
+    sct: mss.MSS,
+    vp: Tuple[int, int, int, int],
+    adb: ADBManager,
+    page_frame: np.ndarray,
+    stop_event: threading.Event,
+    log_cb: Optional[Callable[[str], None]],
+    label_prefix: str,
+) -> Tuple[bool, bool, np.ndarray]:
+    """
+    Bấm các nút xanh hiện có trên 1 trang Type A và xác thực ngay sau mỗi cú tap xem còn ở Type A không.
+    Nếu lỡ chuyển sang Mapview / Chat / Type B -> thoát sạch tức thì để không vuốt/bấm X nhầm Mapview.
+    Trả về (joined_any, closed_externally, latest_sheet_frame).
+    """
+    gw_l, gw_t, gw_w, gw_h = vp
+    btns = _get_type_a_green_buttons(page_frame)
+    if not btns:
+        return False, False, page_frame
+
+    joined_any = False
+    latest_frame = page_frame
+    for idx, (btn_x, btn_y) in enumerate(btns):
+        if stop_event.is_set():
+            break
+        _adb_tap(adb, vp, gw_l + btn_x, gw_t + btn_y, f"{label_prefix} {idx+1}/{len(btns)}", log_cb)
+        joined_any = True
+        _sleep(0.35, stop_event)
+
+        post_frame = safe_grab(sct, {"left": gw_l, "top": gw_t, "width": gw_w, "height": gw_h})
+        if post_frame is None:
+            continue
+        if _is_chat_open(post_frame):
+            return joined_any, True, latest_frame
+        is_still_a, _, _ = _detect_type_a_sheet(post_frame, require_card=False)
+        if not is_still_a:
+            # Nếu bấm trượt trúng thẻ 'Đã tham gia' làm mở Type B -> tự đóng bằng nút Back tím trước khi thoát
+            is_card_open, _, _ = _inspect_popup_card_bg(post_frame)
+            if is_card_open:
+                _handle_type_b_or_c_popup(post_frame, vp, adb, stop_event, log_cb)
+            return joined_any, True, latest_frame
+        latest_frame = post_frame
+
+    return joined_any, False, latest_frame
+
+
+def _handle_type_a_popup(
+    sct: mss.MSS,
+    vp: Tuple[int, int, int, int],
+    adb: ADBManager,
+    screen_crop: np.ndarray,
+    is_high_sheet: bool,
+    stop_event: threading.Event,
+    log_cb: Optional[Callable[[str], None]] = None,
+) -> Tuple[bool, bool]:
+    """Xử lý trọn vẹn bảng danh sách nhiều Rally (Type A) với State Guard chống lọt Mapview."""
+    global _last_clicked_tile, _full_tiles_cooldown, _recently_joined_tiles, _last_type_a_close_time
+    gw_l, gw_t, gw_w, gw_h = vp
+    cooldown_time = getattr(config, "RALLY_JOINED_COOLDOWN", 30.0)
+
+    joined_p1, closed_ext, last_sheet_frame = _tap_type_a_page_buttons(
+        sct, vp, adb, screen_crop, stop_event, log_cb, "Tham gia Rally"
+    )
+    joined_any = joined_p1
+
+    max_scrolls = int(getattr(config, "RALLY_TYPE_A_MAX_SCROLLS", 9))
+    end_diff_thresh = float(getattr(config, "RALLY_TYPE_A_END_DIFF_THRESHOLD", 6.0))
+    swipe_x = int(gw_l + gw_w * 0.50)
+    swipe_y1 = int(gw_t + gw_h * getattr(config, "RALLY_TYPE_A_SWIPE_BOTTOM_Y", 0.660))
+    swipe_y2 = int(gw_t + gw_h * getattr(config, "RALLY_TYPE_A_SWIPE_TOP_Y", 0.300))
+    swipe_ms = int(getattr(config, "RALLY_TYPE_A_SWIPE_DURATION_MS", 620))
+
+    prev_sig = _extract_sheet_body_sig(last_sheet_frame)
+    if not closed_ext and not stop_event.is_set():
+        for scroll_idx in range(max_scrolls):
+            if stop_event.is_set():
+                break
+            if _is_chat_open(last_sheet_frame) or not _detect_type_a_sheet(last_sheet_frame, require_card=False)[0]:
+                closed_ext = True
+                break
+
+            _adb_swipe(
+                adb,
+                vp,
+                swipe_x,
+                swipe_y1,
+                swipe_x,
+                swipe_y2,
+                swipe_ms,
+                f"Cuộn xem thêm Rally phía dưới ({scroll_idx + 1}/{max_scrolls})",
+                log_cb,
+            )
+            next_frame = _grab_settled_type_a_frame(sct, vp, stop_event)
+            if next_frame is None or _is_chat_open(next_frame):
+                closed_ext = True
+                break
+
+            is_still_a, _, _ = _detect_type_a_sheet(next_frame, require_card=False)
+            if not is_still_a:
+                is_card_open, _, _ = _inspect_popup_card_bg(next_frame)
+                if is_card_open:
+                    _handle_type_b_or_c_popup(next_frame, vp, adb, stop_event, log_cb)
+                closed_ext = True
+                break
+
+            last_sheet_frame = next_frame
+            joined_pg, tap_closed_ext, last_sheet_frame = _tap_type_a_page_buttons(
+                sct, vp, adb, next_frame, stop_event, log_cb, "Tham gia Rally bổ sung"
+            )
+            if joined_pg:
+                joined_any = True
+            if tap_closed_ext:
+                closed_ext = True
+                break
+
+            next_sig = _extract_sheet_body_sig(last_sheet_frame)
+            if prev_sig is not None and next_sig is not None:
+                if float(np.mean(np.abs(prev_sig - next_sig))) < end_diff_thresh:
+                    break
+            prev_sig = next_sig
+
+    if joined_any:
+        if _last_clicked_tile is not None:
+            _recently_joined_tiles[_last_clicked_tile] = time.time() + cooldown_time
+    else:
+        if _last_clicked_tile is not None:
+            _full_tiles_cooldown[_last_clicked_tile] = time.time() + getattr(config, "RALLY_FULL_TILE_COOLDOWN", 30.0)
+            if log_cb:
+                log_cb(f"Ô ({_last_clicked_tile[0]}, {_last_clicked_tile[1]}) đã đầy -> Bỏ qua {int(getattr(config, 'RALLY_FULL_TILE_COOLDOWN', 30.0))}s")
+
+    if closed_ext:
+        _last_clicked_tile = None
+        return True, joined_any
+
+    # Đóng bảng danh sách Type A đã xác nhận còn mở: ưu tiên nút [X] trắng ở dải đáy, nếu không có thì bấm vùng mờ trên đầu
+    xb_y1, xb_y2 = int(gw_h * 0.915), int(gw_h * 0.985)
+    xb_x1, xb_x2 = int(gw_w * 0.42), int(gw_w * 0.58)
+    xb_crop = last_sheet_frame[xb_y1:xb_y2, xb_x1:xb_x2]
+    closed_via_x = False
+    if xb_crop.size > 0:
+        xb_mask = (xb_crop[:, :, 0] > 175) & (xb_crop[:, :, 1] > 175) & (xb_crop[:, :, 2] > 175)
+        xb_ratio = float(np.count_nonzero(xb_mask)) / float(max(1, xb_crop.shape[0] * xb_crop.shape[1]))
+        if xb_ratio >= 0.04:
+            ys_x, xs_x = np.where(xb_mask)
+            cx_rel = int(xb_x1 + float(np.mean(xs_x)))
+            cy_rel = int(xb_y1 + float(np.mean(ys_x)))
+            _adb_tap(adb, vp, gw_l + cx_rel, gw_t + cy_rel, "Đóng bảng danh sách Rally (Nút X)", log_cb)
+            closed_via_x = True
+
+    if not closed_via_x:
+        safe_close_x = int(gw_l + gw_w * (0.70 if is_high_sheet else 0.50))
+        safe_close_y = int(gw_t + gw_h * (0.04 if is_high_sheet else 0.12))
+        _adb_tap(adb, vp, safe_close_x, safe_close_y, "Đóng Popup danh sách", log_cb)
+
+    _last_type_a_close_time = time.time()
+    _sleep(getattr(config, "RALLY_DELAY_AFTER_BACK_CLICK", 0.80), stop_event)
+    _last_clicked_tile = None
+    return True, joined_any
+
+
 def _handle_rally_detail_popup(
     sct: mss.MSS,
     vp: Tuple[int, int, int, int],
@@ -242,302 +696,24 @@ def _handle_rally_detail_popup(
 
             return True, False
 
-    # 1. Type A: Popup danh sách Rally (hỗ trợ cả bản thấp Y=0.15..0.22 và bản cao Dune Y=0.02..0.08)
-    # Lưu ý badge '18+ Chơi quá 180 phút' có thể đè chữ trắng lên phần trái header thấp -> kiểm tra thêm phần phải X=0.25..0.42 + viền tím thân bảng.
-    tab_low = screen_crop[int(gw_h * 0.15):int(gw_h * 0.22), int(gw_w * 0.03):int(gw_w * 0.40)]
-    tab_low_right = screen_crop[int(gw_h * 0.15):int(gw_h * 0.22), int(gw_w * 0.25):int(gw_w * 0.42)]
-    hdr_band_low = screen_crop[int(gw_h * 0.15):int(gw_h * 0.195), int(gw_w * 0.22):int(gw_w * 0.48)]
-    top_dim_low = screen_crop[int(gw_h * 0.09):int(gw_h * 0.14), int(gw_w * 0.20):int(gw_w * 0.80)]
-    left_margin_low = screen_crop[int(gw_h * 0.25):int(gw_h * 0.85), int(gw_w * 0.005):int(gw_w * 0.035)]
-    left_margin_purple_ratio = 0.0
-    if left_margin_low.size > 0:
-        hsv_lm = cv2.cvtColor(left_margin_low, cv2.COLOR_BGR2HSV)
-        lm_mask = cv2.inRange(hsv_lm, np.array([115, 35, 60], dtype=np.uint8), np.array([160, 220, 255], dtype=np.uint8))
-        left_margin_purple_ratio = float(np.count_nonzero(lm_mask)) / float(max(1, left_margin_low.shape[0] * left_margin_low.shape[1]))
-
-    is_low_sheet = (
-        tab_low.size > 0
-        and top_dim_low.size > 0
-        and float(np.mean(top_dim_low)) < 70.0
-        and (
-            float(np.mean(tab_low)) < 75.0
-            or (
-                left_margin_purple_ratio >= 0.55
-                and (
-                    (tab_low_right.size > 0 and float(np.mean(tab_low_right)) < 70.0)
-                    or (hdr_band_low.size > 0 and float(np.mean(hdr_band_low)) < 75.0)
-                )
-            )
-        )
-    )
-
-    tab_high = screen_crop[int(gw_h * 0.02):int(gw_h * 0.08), int(gw_w * 0.03):int(gw_w * 0.38)]
-    top_dim_high = screen_crop[int(gw_h * 0.01):int(gw_h * 0.07), int(gw_w * 0.45):int(gw_w * 0.90)]
-    purple_band_high = screen_crop[int(gw_h * 0.09):int(gw_h * 0.115), int(gw_w * 0.05):int(gw_w * 0.95)]
-    sheet_body_high = screen_crop[int(gw_h * 0.60):int(gw_h * 0.88), int(gw_w * 0.30):int(gw_w * 0.90)]
-    top_purple_ratio = 0.0
-    body_purple_ratio = 0.0
-    body_lavender_ratio = 1.0
-    if purple_band_high.size > 0 and sheet_body_high.size > 0:
-        hsv_pb = cv2.cvtColor(purple_band_high, cv2.COLOR_BGR2HSV)
-        pm_high = cv2.inRange(hsv_pb, np.array([115, 35, 60], dtype=np.uint8), np.array([160, 220, 255], dtype=np.uint8))
-        top_purple_ratio = float(np.count_nonzero(pm_high)) / float(max(1, purple_band_high.shape[0] * purple_band_high.shape[1]))
-
-        hsv_sb = cv2.cvtColor(sheet_body_high, cv2.COLOR_BGR2HSV)
-        bm_purp = cv2.inRange(hsv_sb, np.array([115, 35, 60], dtype=np.uint8), np.array([160, 220, 255], dtype=np.uint8))
-        bm_lav = cv2.inRange(hsv_sb, np.array([110, 10, 160], dtype=np.uint8), np.array([170, 75, 255], dtype=np.uint8))
-        body_pixels = float(max(1, sheet_body_high.shape[0] * sheet_body_high.shape[1]))
-        body_purple_ratio = float(np.count_nonzero(bm_purp)) / body_pixels
-        body_lavender_ratio = float(np.count_nonzero(bm_lav)) / body_pixels
-
-    is_high_sheet = (
-        not is_low_sheet
-        and tab_high.size > 0
-        and top_dim_high.size > 0
-        and np.mean(tab_high) < 155.0
-        and np.mean(top_dim_high) < 95.0
-        and top_purple_ratio >= 0.25
-        and body_purple_ratio >= 0.55
-        and body_lavender_ratio < 0.15
-    )
-    is_multi_sheet = is_low_sheet or is_high_sheet
-
-    if is_multi_sheet:
-        bx1, bx2 = int(gw_w * 0.55), int(gw_w * 0.95)
-        by1, by2 = int(gw_h * 0.15), int(gw_h * 0.88)
-        min_btn_w = int(gw_w * 0.16)
-        max_btn_w = int(gw_w * 0.42)
-        min_btn_h = max(12, int(gw_h * 0.012))
-        max_btn_h = max(45, int(gw_h * 0.080))
-        min_btn_aspect = 1.8
-
-        def _get_green_btns(img_crop: np.ndarray) -> List[Tuple[int, int]]:
-            card_crop = img_crop[by1:by2, bx1:bx2]
-            if card_crop.size == 0:
-                return []
-            hsv_cards = cv2.cvtColor(card_crop, cv2.COLOR_BGR2HSV)
-            green_mask = cv2.inRange(hsv_cards, np.array([35, 100, 100]), np.array([85, 255, 255]))
-            contours_g, _ = cv2.findContours(green_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            btns = []
-            for c in contours_g:
-                cx, cy, bw, bh = cv2.boundingRect(c)
-                if min_btn_w <= bw <= max_btn_w and min_btn_h <= bh <= max_btn_h and (float(bw) / float(max(1, bh))) >= min_btn_aspect:
-                    btns.append((bx1 + cx + bw // 2, by1 + cy + bh // 2))
-            btns.sort(key=lambda b: b[1])
-            return btns
-
-        green_btns = _get_green_btns(screen_crop)
-
-        # Xác thực xem có thực sự là danh sách Rally không (phải có nút xanh hoặc nút xám của các thẻ Rally)
-        card_crop_chk = screen_crop[by1:by2, bx1:bx2]
-        hsv_chk = cv2.cvtColor(card_crop_chk, cv2.COLOR_BGR2HSV)
-        grey_mask_chk = cv2.inRange(hsv_chk, np.array([0, 0, 70]), np.array([180, 60, 225]))
-        contours_grey_chk, _ = cv2.findContours(grey_mask_chk, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        has_any_card = (
-            len(green_btns) > 0
-            or any(
-                min_btn_w <= cv2.boundingRect(c)[2] <= max_btn_w
-                and min_btn_h <= cv2.boundingRect(c)[3] <= max_btn_h
-                and (float(cv2.boundingRect(c)[2]) / float(max(1, cv2.boundingRect(c)[3]))) >= min_btn_aspect
-                for c in contours_grey_chk
-            )
-        )
-
-        if not has_any_card:
-            # Không phát hiện thẻ Rally nào ở cột bên phải -> Không phải bảng danh sách Rally
-            pass
-        else:
-            joined_any = False
-            cooldown_time = getattr(config, "RALLY_JOINED_COOLDOWN", 30.0)
-
-            def _extract_sheet_body_sig(img_crop: np.ndarray) -> Optional[np.ndarray]:
-                body = img_crop[int(gw_h * 0.22):int(gw_h * 0.88), int(gw_w * 0.08):int(gw_w * 0.85)]
-                if body.size == 0:
-                    return None
-                return cv2.resize(cv2.cvtColor(body, cv2.COLOR_BGR2GRAY), (64, 64), interpolation=cv2.INTER_AREA).astype(np.int16)
-
-            # Nhịp 1: Quét và tham gia các Rally ở trang đầu
-            if green_btns:
-                for idx, (btn_x, btn_y) in enumerate(green_btns):
-                    if stop_event.is_set():
-                        break
-                    _adb_tap(adb, vp, gw_l + btn_x, gw_t + btn_y, f"Tham gia Rally {idx+1}/{len(green_btns)}", log_cb)
-                    joined_any = True
-                    _sleep(0.35, stop_event)
-
-            # Cuộn qua nhiều trang (hỗ trợ ô có 16+ Rally tại Dune) và tự dừng sớm khi chạm đáy danh sách
-            max_scrolls = int(getattr(config, "RALLY_TYPE_A_MAX_SCROLLS", 7))
-            end_diff_thresh = float(getattr(config, "RALLY_TYPE_A_END_DIFF_THRESHOLD", 6.0))
-            swipe_x = int(gw_l + gw_w * 0.50)
-            swipe_y1 = int(gw_t + gw_h * getattr(config, "RALLY_TYPE_A_SWIPE_BOTTOM_Y", 0.740))
-            swipe_y2 = int(gw_t + gw_h * getattr(config, "RALLY_TYPE_A_SWIPE_TOP_Y", 0.260))
-            swipe_ms = int(getattr(config, "RALLY_TYPE_A_SWIPE_DURATION_MS", 380))
-
-            prev_sig = _extract_sheet_body_sig(screen_crop)
-            last_sheet_frame = screen_crop
-            for scroll_idx in range(max_scrolls):
-                if stop_event.is_set():
-                    break
-                _adb_swipe(
-                    adb,
-                    vp,
-                    swipe_x,
-                    swipe_y1,
-                    swipe_x,
-                    swipe_y2,
-                    swipe_ms,
-                    f"Cuộn xem thêm Rally phía dưới ({scroll_idx + 1}/{max_scrolls})",
-                    log_cb,
-                )
-                if _sleep(0.45, stop_event):
-                    break
-
-                next_frame = safe_grab(sct, {"left": gw_l, "top": gw_t, "width": gw_w, "height": gw_h})
-                if next_frame is None or _is_chat_open(next_frame):
-                    break
-                last_sheet_frame = next_frame
-
-                next_btns = _get_green_btns(next_frame)
-                if next_btns:
-                    for idx, (btn_x, btn_y) in enumerate(next_btns):
-                        if stop_event.is_set():
-                            break
-                        _adb_tap(adb, vp, gw_l + btn_x, gw_t + btn_y, f"Tham gia Rally bổ sung {idx+1}/{len(next_btns)}", log_cb)
-                        joined_any = True
-                        _sleep(0.35, stop_event)
-
-                next_sig = _extract_sheet_body_sig(next_frame)
-                if prev_sig is not None and next_sig is not None:
-                    page_diff = float(np.mean(np.abs(prev_sig - next_sig)))
-                    if page_diff < end_diff_thresh:
-                        break
-                prev_sig = next_sig
-
-            if joined_any:
-                if _last_clicked_tile is not None:
-                    _recently_joined_tiles[_last_clicked_tile] = time.time() + cooldown_time
-            else:
-                if _last_clicked_tile is not None:
-                    _full_tiles_cooldown[_last_clicked_tile] = time.time() + getattr(config, "RALLY_FULL_TILE_COOLDOWN", 30.0)
-                    if log_cb:
-                        log_cb(f"Ô ({_last_clicked_tile[0]}, {_last_clicked_tile[1]}) đã đầy -> Bỏ qua {int(getattr(config, 'RALLY_FULL_TILE_COOLDOWN', 30.0))}s")
-
-            # Đóng bảng danh sách Type A: nếu có nút [X] trắng ở dải đáy (như bảng 總攻 toàn màn hình) thì bấm chính tâm [X],
-            # ngược lại bấm vùng mờ phía trên (0.70, 0.04) cho bảng cao hoặc (0.50, 0.12) cho bảng thấp.
-            xb_y1, xb_y2 = int(gw_h * 0.915), int(gw_h * 0.985)
-            xb_x1, xb_x2 = int(gw_w * 0.42), int(gw_w * 0.58)
-            xb_crop = last_sheet_frame[xb_y1:xb_y2, xb_x1:xb_x2]
-            closed_via_x = False
-            if xb_crop.size > 0:
-                xb_mask = (xb_crop[:, :, 0] > 175) & (xb_crop[:, :, 1] > 175) & (xb_crop[:, :, 2] > 175)
-                xb_ratio = float(np.count_nonzero(xb_mask)) / float(max(1, xb_crop.shape[0] * xb_crop.shape[1]))
-                if xb_ratio >= 0.04:
-                    ys_x, xs_x = np.where(xb_mask)
-                    cx_rel = int(xb_x1 + float(np.mean(xs_x)))
-                    cy_rel = int(xb_y1 + float(np.mean(ys_x)))
-                    _adb_tap(adb, vp, gw_l + cx_rel, gw_t + cy_rel, "Đóng bảng danh sách Rally (Nút X)", log_cb)
-                    closed_via_x = True
-
-            if not closed_via_x:
-                safe_close_x = int(gw_l + gw_w * (0.70 if is_high_sheet else 0.50))
-                safe_close_y = int(gw_t + gw_h * (0.04 if is_high_sheet else 0.12))
-                _adb_tap(adb, vp, safe_close_x, safe_close_y, "Đóng Popup danh sách", log_cb)
-            _sleep(0.35, stop_event)
-            _last_clicked_tile = None
-            return True, joined_any
+    # 1. Type A: Popup danh sách nhiều Rally (bỏ qua nếu vừa đóng [X] trong thời gian fade-out cooldown trên session thực)
+    is_type_a, is_high_sheet, _ = _detect_type_a_sheet(screen_crop)
+    if is_type_a:
+        close_cd = float(getattr(config, "RALLY_TYPE_A_CLOSE_COOLDOWN", 1.5))
+        if sct is not None and _last_type_a_close_time > 0.0 and (time.time() - _last_type_a_close_time) < close_cd:
+            return False, False
+        return _handle_type_a_popup(sct, vp, adb, screen_crop, is_high_sheet, stop_event, log_cb)
 
     # 2. Kiểm tra xem có bảng Popup Card (Lane/Ảo Ảnh/Đất) đang mở che nửa dưới màn hình hay không:
-    # Vùng nền thẻ popup (Y: 0.70..0.88, X: 0.15..0.85) có màu tím nhạt/xanh nhạt đặc trưng (S < 75, V > 120)
-    # Trên Mapview, nền là cát vàng sa mạc (S > 100) và 4 nút đáy -> card_ratio cực thấp (< 0.10)
-    roi_card_bg = screen_crop[int(gw_h * 0.70):int(gw_h * 0.88), int(gw_w * 0.15):int(gw_w * 0.85)]
-    hsv_bg = cv2.cvtColor(roi_card_bg, cv2.COLOR_BGR2HSV)
-    card_bg_mask = (hsv_bg[:, :, 1] < 75) & (hsv_bg[:, :, 2] > 120)
-    card_ratio = float(np.count_nonzero(card_bg_mask)) / float(roi_card_bg.shape[0] * roi_card_bg.shape[1])
-
-    roi_title = screen_crop[int(gw_h * 0.50):int(gw_h * 0.60), int(gw_w * 0.03):int(gw_w * 0.45)]
-    gray_title = cv2.cvtColor(roi_title, cv2.COLOR_BGR2GRAY)
-    tot_title = max(1, roi_title.shape[0] * roi_title.shape[1])
-    title_ratio = float(np.count_nonzero((gray_title > 25) & (gray_title < 70))) / float(tot_title)
-    title_header_found = bool(title_ratio > 0.05)
-
-    is_popup_card_open = bool((card_ratio >= 0.40) or (title_header_found and card_ratio >= 0.25))
-
-    # NẾU KHÔNG CÓ THẺ POPUP NÀO ĐANG MỞ -> ĐANG Ở VIEWMAP TOÀN CẢNH:
-    # TUYỆT ĐỐI KHÔNG BẤM NÚT [X] VÌ ĐÂY LÀ NÚT THOÁT EVENT GOLDRUSH!
+    # Trên Mapview nền cát vàng sa mạc & 4 nút đáy -> is_popup_card_open là False -> TUYỆT ĐỐI KHÔNG BẤM [X]!
+    is_popup_card_open, roi_card_bg, hsv_bg = _inspect_popup_card_bg(screen_crop)
     if not is_popup_card_open:
         return False, False
 
     # 3. Type B & C & Single Rally & "Ảo Ảnh": Có nút Back thực sự ở góc trái
-    back_x = int(gw_l + gw_w * config.RALLY_POPUP_BACK_X)
-    back_y = int(gw_t + gw_h * config.RALLY_POPUP_BACK_Y)
-    crop_back = screen_crop[int(gw_h * 0.88):int(gw_h * 0.98), int(gw_w * 0.04):int(gw_w * 0.16)]
-    hsv_back = cv2.cvtColor(crop_back, cv2.COLOR_BGR2HSV)
-    purple_px = int(np.count_nonzero(cv2.inRange(hsv_back, (110, 40, 40), (160, 255, 255))))
-    white_px = int(np.count_nonzero(cv2.inRange(hsv_back, (0, 0, 180), (180, 50, 255))))
-    tot_back = max(1, crop_back.shape[0] * crop_back.shape[1])
-    purple_ratio = float(purple_px) / float(tot_back)
-    white_ratio = float(white_px) / float(tot_back)
-    has_back_btn = (purple_ratio >= 0.20 and white_ratio >= 0.08)
-
-    if has_back_btn:
-        bx1, bx2 = int(gw_w * 0.20), int(gw_w * 0.95)
-        by1, by2 = int(gw_h * 0.88), int(gw_h * 0.98)
-        btn_crop = screen_crop[by1:by2, bx1:bx2]
-        hsv_btn = cv2.cvtColor(btn_crop, cv2.COLOR_BGR2HSV)
-        tot_btn = max(1, btn_crop.shape[0] * btn_crop.shape[1])
-
-        yellow_px = int(np.count_nonzero(cv2.inRange(hsv_btn, (15, 100, 100), (35, 255, 255))))
-        green_px = int(np.count_nonzero(cv2.inRange(hsv_btn, (35, 100, 100), (85, 255, 255))))
-        grey_px = int(np.count_nonzero(cv2.inRange(hsv_btn, (0, 0, 80), (180, 40, 210))))
-
-        yellow_ratio = float(yellow_px) / float(tot_btn)
-        green_ratio = float(green_px) / float(tot_btn)
-        grey_ratio = float(grey_px) / float(tot_btn)
-
-        if yellow_ratio >= 0.08:
-            if _last_clicked_tile is not None:
-                cooldown = getattr(config, "RALLY_FULL_TILE_COOLDOWN", 30.0)
-                _full_tiles_cooldown[_last_clicked_tile] = time.time() + cooldown
-                if log_cb:
-                    log_cb(f"Ô ({_last_clicked_tile[0]}, {_last_clicked_tile[1]}) là ô đất thường -> Bỏ qua {int(cooldown)}s")
-            _adb_tap(adb, vp, back_x, back_y, "Đóng bảng tấn công đất", log_cb)
-            _sleep(config.RALLY_DELAY_AFTER_BACK_CLICK, stop_event)
-            _last_clicked_tile = None
-            return True, False
-
-        if green_ratio >= 0.05:
-            join_btn_x = int(gw_l + gw_w * 0.72)
-            join_btn_y = int(gw_t + gw_h * 0.93)
-            _adb_tap(adb, vp, join_btn_x, join_btn_y, "Tham gia Rally lẻ", log_cb)
-            if _last_clicked_tile is not None:
-                _recently_joined_tiles[_last_clicked_tile] = time.time() + getattr(config, "RALLY_JOINED_COOLDOWN", 30.0)
-            _sleep(0.4, stop_event)
-            _adb_tap(adb, vp, back_x, back_y, "Bấm Back về Map", log_cb)
-            _sleep(config.RALLY_DELAY_AFTER_BACK_CLICK, stop_event)
-            _last_clicked_tile = None
-            return True, True
-
-        if grey_ratio >= 0.04:
-            if _last_clicked_tile is not None:
-                cooldown = getattr(config, "RALLY_FULL_TILE_COOLDOWN", 30.0)
-                _full_tiles_cooldown[_last_clicked_tile] = time.time() + cooldown
-                if log_cb:
-                    log_cb(f"Rally tại ({_last_clicked_tile[0]}, {_last_clicked_tile[1]}) đang chờ chấp thuận / đã đầy -> Bấm Back về Map")
-            _adb_tap(adb, vp, back_x, back_y, "Bấm Back về Map", log_cb)
-            _sleep(config.RALLY_DELAY_AFTER_BACK_CLICK, stop_event)
-            _last_clicked_tile = None
-            return True, False
-
-        # Không có nút hành động nào khác -> Đây là bảng "Ảo Ảnh" / Bảng xếp hạng cứ điểm (có nút Back)
-        if _last_clicked_tile is not None:
-            cooldown = getattr(config, "RALLY_FULL_TILE_COOLDOWN", 30.0)
-            _full_tiles_cooldown[_last_clicked_tile] = time.time() + cooldown
-            if log_cb:
-                log_cb(f"Ô ({_last_clicked_tile[0]}, {_last_clicked_tile[1]}) không có Rally -> Bỏ qua {int(cooldown)}s")
-        _adb_tap(adb, vp, back_x, back_y, "Đóng bảng Ảo Ảnh/Cứ điểm về Map", log_cb)
-        _sleep(config.RALLY_DELAY_AFTER_BACK_CLICK, stop_event)
-        _last_clicked_tile = None
-        return True, False
+    handled_bc, joined_bc = _handle_type_b_or_c_popup(screen_crop, vp, adb, stop_event, log_cb)
+    if handled_bc:
+        return True, joined_bc
 
     # 4. Type D: Bảng mỏ vàng phe ta / ô đất đồng minh / Đồng Bằng (có nút [X] ở đáy, KHÔNG có nút Back tím)
     crop_close_x = screen_crop[int(gw_h * 0.925):int(gw_h * 0.980), int(gw_w * 0.44):int(gw_w * 0.56)]
@@ -588,7 +764,7 @@ def scan_and_join_map_rallies(
     stop_event: threading.Event,
     log_cb: Optional[Callable[[str], None]] = None,
 ) -> Optional[str]:
-    global _last_clicked_tile, _full_tiles_cooldown, _recently_joined_tiles
+    global _last_clicked_tile, _full_tiles_cooldown, _recently_joined_tiles, _last_type_a_close_time
     if stop_event.is_set():
         return None
 
@@ -705,6 +881,7 @@ def scan_and_join_map_rallies(
             continue
 
         _last_clicked_tile = tile
+        _last_type_a_close_time = 0.0
         if log_cb:
             log_cb(f"Phát hiện Rally ({faction}) độ khớp {score:.2f} -> Bấm mở Avatar tại ({click_x}, {click_y})")
 
@@ -1179,6 +1356,43 @@ def _filter_chat_buttons_by_cooldown(
     return filtered
 
 
+def _record_chat_join_or_block_repeat(
+    card_sig: Optional[np.ndarray],
+    log_cb: Optional[Callable[[str], None]] = None,
+) -> str:
+    """
+    Ghi nhận thẻ Chat vừa JOINED; nếu chính thẻ này vẫn còn xanh và bị mở lại
+    liên tiếp trong cửa sổ ngắn -> tự khóa 45s để cắt vòng lặp vô tận Chat <-> Type A.
+    """
+    global _chat_failed_y_cooldown, _chat_full_cards_cooldown, _last_chat_joined_sig, _last_chat_joined_time
+    now = time.time()
+    repeat_window = float(getattr(config, "RALLY_DUNE_REPEAT_CARD_WINDOW", 15.0))
+    max_diff = float(getattr(config, "RALLY_DUNE_CARD_DIFF_THRESHOLD", 12.0))
+    full_cd = float(getattr(config, "RALLY_DUNE_FULL_CARD_COOLDOWN", 45.0))
+
+    if (
+        card_sig is not None
+        and card_sig.size > 0
+        and _last_chat_joined_sig is not None
+        and _last_chat_joined_sig.size > 0
+        and (now - _last_chat_joined_time) <= repeat_window
+    ):
+        diff = float(np.mean(np.abs(card_sig.astype(np.int16) - _last_chat_joined_sig.astype(np.int16))))
+        if diff < max_diff:
+            _chat_full_cards_cooldown.append((card_sig, now + full_cd))
+            _last_chat_joined_sig = None
+            _last_chat_joined_time = 0.0
+            if log_cb:
+                log_cb(f"Dune Chat: Thẻ Rally vẫn còn xanh lặp lại -> Khóa thẻ {int(full_cd)}s tránh lặp")
+            return "POPUP_HANDLED"
+
+    _chat_failed_y_cooldown.clear()
+    if card_sig is not None and card_sig.size > 0:
+        _last_chat_joined_sig = card_sig.copy()
+        _last_chat_joined_time = now
+    return "JOINED"
+
+
 def _tap_chat_join_and_handle_popup(
     sct: mss.MSS,
     vp: Tuple[int, int, int, int],
@@ -1189,12 +1403,13 @@ def _tap_chat_join_and_handle_popup(
     card_sig: Optional[np.ndarray] = None,
 ) -> str:
     """Bấm nút xanh 'Tham gia' trong Chat rồi xử lý bảng Rally Map hiện lên."""
-    global _chat_failed_y_cooldown, _chat_full_cards_cooldown
+    global _chat_failed_y_cooldown, _chat_full_cards_cooldown, _last_type_a_close_time
     gw_l, gw_t, gw_w, gw_h = vp
     btn_x, btn_y = btn_rel_xy
     bucket_px = max(20, int(gw_h * 0.04))
     y_bucket = btn_y // bucket_px
 
+    _last_type_a_close_time = 0.0
     _adb_tap(adb, vp, gw_l + btn_x, gw_t + btn_y, "Bấm Tham gia Rally trong Chat", log_cb)
     if _sleep(getattr(config, "RALLY_DELAY_AFTER_CHAT_CLICK", 1.10), stop_event):
         return "STOPPED"
@@ -1205,8 +1420,7 @@ def _tap_chat_join_and_handle_popup(
 
     if is_pop:
         if is_join:
-            _chat_failed_y_cooldown.clear()
-            return "JOINED"
+            return _record_chat_join_or_block_repeat(card_sig, log_cb)
         full_cd = float(getattr(config, "RALLY_DUNE_FULL_CARD_COOLDOWN", 45.0))
         if card_sig is not None and card_sig.size > 0:
             _chat_full_cards_cooldown.append((card_sig, time.time() + full_cd))
@@ -1222,7 +1436,9 @@ def _tap_chat_join_and_handle_popup(
     if after_frame is not None and not _is_chat_open(after_frame):
         is_pop_late, is_join_late = _handle_rally_detail_popup(sct, vp, adb, stop_event, log_cb, allow_type_d_close_x=False)
         if is_pop_late:
-            return "JOINED" if is_join_late else "POPUP_HANDLED"
+            if is_join_late:
+                return _record_chat_join_or_block_repeat(card_sig, log_cb)
+            return "POPUP_HANDLED"
     else:
         tap_cd = float(getattr(config, "RALLY_DUNE_TAP_COOLDOWN", 8.0))
         _chat_failed_y_cooldown[y_bucket] = time.time() + tap_cd

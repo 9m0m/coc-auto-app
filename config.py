@@ -276,12 +276,20 @@ PILLARBOX_BLACK_THRESHOLD: float = 12.0  # Ngưỡng độ sáng xác định d�
 PILLARBOX_MIN_MARGIN: int = 15           # Độ rộng lề tối thiểu (px) để kích hoạt loại trừ dải đen (tránh viền 1px)
 
 # F. Cấu hình thời gian chờ (Delays - Đơn vị: Giây)
-# Ngưỡng bảng danh sách nhiều Rally (Type A - hỗ trợ 16+ Rally trên 1 ô tại Dune)
-RALLY_TYPE_A_MAX_SCROLLS: int = 7
-RALLY_TYPE_A_SWIPE_TOP_Y: float = 0.260
-RALLY_TYPE_A_SWIPE_BOTTOM_Y: float = 0.740
-RALLY_TYPE_A_SWIPE_DURATION_MS: int = 380
+# Ngưỡng bảng danh sách nhiều Rally (Type A - hỗ trợ 9+ đến 16+ Rally tại Dune)
+# Vuốt quãng ngắn vừa phải (~0.36 chiều cao) & êm (620ms) để triệt tiêu fling, gối đầu giữa các trang và không miss thẻ
+RALLY_TYPE_A_MAX_SCROLLS: int = 9
+RALLY_TYPE_A_SWIPE_TOP_Y: float = 0.300
+RALLY_TYPE_A_SWIPE_BOTTOM_Y: float = 0.660
+RALLY_TYPE_A_SWIPE_DURATION_MS: int = 620
 RALLY_TYPE_A_END_DIFF_THRESHOLD: float = 6.0
+RALLY_TYPE_A_BTN_Y_MIN: float = 0.215
+RALLY_TYPE_A_SETTLE_DELAY: float = 0.55
+RALLY_TYPE_A_SETTLE_STEP_DELAY: float = 0.10
+RALLY_TYPE_A_SETTLE_DIFF_THRESHOLD: float = 1.5
+RALLY_TYPE_A_SETTLE_MAX_CHECKS: int = 3
+RALLY_TYPE_A_CLOSE_COOLDOWN: float = 1.5
+RALLY_DUNE_REPEAT_CARD_WINDOW: float = 15.0
 
 # Thời gian giữ phím chuột (chạm cảm ứng Android an toàn)
 RALLY_DELAY_TAP_HOLD: float = 0.08

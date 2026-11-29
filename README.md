@@ -19,6 +19,15 @@ Tool dùng kết nối nội bộ `127.0.0.1` để gửi chạm/vuốt ngầm v
 
 > **Độ phân giải khuyến nghị:** Portrait **900x1600** hoặc **720x1280** (Phone mode). Vẫn tự đồng bộ nếu đang để Tablet ngang.
 
+### Cấu hình tài nguyên BlueStacks khuyến nghị (tránh lag / click trượt)
+
+Tool đồng bộ thao tác theo thời gian thực dựa trên khung hình giả lập. Nếu cấp quá ít tài nguyên (ví dụ `1 Core / 2 GB RAM`), giả lập dễ tụt FPS, giật lúc cuộn danh sách Rally hoặc đóng popup trễ dẫn đến chạm lặp / bắt kèo chậm:
+
+- **Tối thiểu:** **2 Core CPU** – **4 GB RAM** *(chế độ Cân bằng hoặc Cao)*.
+- **Khuyên dùng:** **4 Core CPU** – **4–8 GB RAM** *(chế độ **Hiệu suất cao / High performance**)*.
+- **FPS & Eco Mode:** Giữ **30–60 FPS** ổn định và **tắt Eco Mode** để tránh giả lập tự bóp khung hình.
+- **Máy cấu hình thấp:** Nếu dùng `MSS` bị giật khung hình khi chạy Auto Rally hoặc Phiêu Lưu, nên chuyển sang **Chạy ngầm (ADB)** để nhịp quét ổn định hơn.
+
 ---
 
 ## 2. Hướng Dẫn Nhanh

@@ -1319,6 +1319,143 @@ class TestRallyCases(unittest.TestCase):
             else:
                 self.assertEqual(len(self.mock_adb.taps), 0, "Mapview tuyệt đối không được bấm [X]!")
 
+    def test_case_30_type_a_closes_to_mapview_mid_scroll_no_map_swipe_or_x(self):
+        """Khi bảng Type A tự đóng ra Mapview giữa vòng cuộn -> Dừng ngay tức thì, KHÔNG vuốt trên Mapview và KHÔNG bấm [X]!"""
+        p_sheet = r"C:\Users\ADMIN\.gemini\antigravity\brain\f7ca2c33-7382-4daa-a7f1-a9f1c3d16480\.user_uploaded\media_1795825419398_561c10b1.jpg"
+        p_map = r"C:\Users\ADMIN\.gemini\antigravity\brain\f7ca2c33-7382-4daa-a7f1-a9f1c3d16480\.user_uploaded\media_1795825441018_58c2bc1a.jpg"
+        if os.path.exists(p_sheet) and os.path.exists(p_map):
+            raw_s = cv2.imread(p_sheet)
+            raw_m = cv2.imread(p_map)
+            def _crop_bs(raw_img):
+                hh, ww = raw_img.shape[:2]
+                return raw_img[32:hh - 30, 8:ww - 40]
+            sheet_f = _crop_bs(raw_s)
+            map_f = cv2.resize(_crop_bs(raw_m), (sheet_f.shape[1], sheet_f.shape[0]))
+        else:
+            sheet_f = self._create_blank_frame(bg_bgr=(115, 65, 85))
+            sheet_f[0:int(self.gw_h * 0.145), :] = (35, 28, 35)
+            sheet_f[int(self.gw_h * 0.145):int(self.gw_h * 0.195), :] = (46, 36, 44)
+            sheet_f[int(self.gw_h * 0.30):int(self.gw_h * 0.36), int(self.gw_w * 0.60):int(self.gw_w * 0.88)] = (150, 150, 150)
+            sheet_f[int(self.gw_h * 0.915):self.gw_h, :] = (30, 22, 26)
+            sheet_f[int(self.gw_h * 0.935):int(self.gw_h * 0.97), int(self.gw_w * 0.47):int(self.gw_w * 0.53)] = (245, 245, 245)
+            map_f = self._create_blank_frame(bg_bgr=(50, 150, 200))
+            map_f[int(self.gw_h * 0.935):int(self.gw_h * 0.97), int(self.gw_w * 0.47):int(self.gw_w * 0.53)] = (245, 245, 245)
+
+        h_f, w_f = sheet_f.shape[:2]
+        self.mock_adb.clear()
+        self.mock_adb.screen_size = (w_f, h_f)
+
+        def mock_grab_close_mid(sct, mon):
+            cur = sheet_f if len(self.mock_adb.swipes) == 0 else np.roll(map_f, -30 * len(self.mock_adb.swipes), axis=0)
+            return make_mock_grab(cur)(sct, mon)
+
+        with patch("modules.rally.safe_grab", side_effect=mock_grab_close_mid):
+            is_pop, is_join = rally._handle_rally_detail_popup(
+                None, (0, 0, w_f, h_f), self.mock_adb, self.stop_event, allow_type_d_close_x=False
+            )
+        self.assertTrue(is_pop)
+        self.assertFalse(is_join)
+        self.assertEqual(len(self.mock_adb.swipes), 1, "Chỉ được cuộn 1 lần trước khi phát hiện đã ra Mapview!")
+        self.assertEqual(len(self.mock_adb.taps), 0, "Đã ra Mapview thì tuyệt đối KHÔNG được bấm nút [X]!")
+
+    def test_case_31_type_a_mss_settle_wait_and_fadeout_close_cooldown(self):
+        """MSS: (1) Chờ danh sách hết trôi mới tap nút xanh đúng tọa độ đã dừng; (2) Chặn double-tap [X] trên frame fade-out."""
+        def _make_page_with_green_at(y_rel: float) -> np.ndarray:
+            f = self._create_blank_frame(bg_bgr=(115, 65, 85))
+            f[0:int(self.gw_h * 0.145), :] = (35, 28, 35)
+            f[int(self.gw_h * 0.145):int(self.gw_h * 0.195), :] = (46, 36, 44)
+            # Tạo 1 thẻ di chuyển theo y_rel để body sig đổi khi đang trôi
+            cy1 = int(self.gw_h * (y_rel - 0.05))
+            cy2 = int(self.gw_h * (y_rel + 0.08))
+            f[cy1:cy2, int(self.gw_w * 0.10):int(self.gw_w * 0.88)] = (210, 195, 220)
+            f[int(self.gw_h * y_rel):int(self.gw_h * (y_rel + 0.045)), int(self.gw_w * 0.60):int(self.gw_w * 0.88)] = (35, 200, 50)
+            f[int(self.gw_h * 0.915):self.gw_h, :] = (30, 22, 26)
+            f[int(self.gw_h * 0.935):int(self.gw_h * 0.97), int(self.gw_w * 0.47):int(self.gw_w * 0.53)] = (245, 245, 245)
+            return f
+
+        page0_grey = self._create_blank_frame(bg_bgr=(115, 65, 85))
+        page0_grey[0:int(self.gw_h * 0.145), :] = (35, 28, 35)
+        page0_grey[int(self.gw_h * 0.145):int(self.gw_h * 0.195), :] = (46, 36, 44)
+        page0_grey[int(self.gw_h * 0.30):int(self.gw_h * 0.35), int(self.gw_w * 0.60):int(self.gw_w * 0.88)] = (150, 150, 150)
+        page0_grey[int(self.gw_h * 0.915):self.gw_h, :] = (30, 22, 26)
+        page0_grey[int(self.gw_h * 0.935):int(self.gw_h * 0.97), int(self.gw_w * 0.47):int(self.gw_w * 0.53)] = (245, 245, 245)
+
+        sliding_early = _make_page_with_green_at(0.62)
+        settled_final = _make_page_with_green_at(0.45)
+        grab_seq = [page0_grey, sliding_early, settled_final, settled_final, settled_final, settled_final, settled_final]
+        grab_idx = [0]
+
+        def mock_grab_settle(sct, mon):
+            cur = grab_seq[min(grab_idx[0], len(grab_seq) - 1)]
+            grab_idx[0] += 1
+            return make_mock_grab(cur)(sct, mon)
+
+        mss_dummy = object()  # Mô phỏng session MSS thực (khác None và khác ADBCaptureSession)
+        self.mock_adb.clear()
+        with patch("modules.rally.safe_grab", side_effect=mock_grab_settle):
+            is_pop, is_join = rally._handle_rally_detail_popup(
+                mss_dummy, self.vp, self.mock_adb, self.stop_event, allow_type_d_close_x=False
+            )
+        self.assertTrue(is_pop)
+        self.assertTrue(is_join)
+        # Tap đầu tiên phải rơi vào tọa độ Y đã đứng yên (~0.472), KHÔNG phải tọa độ đang trôi (~0.642)!
+        self.assertAlmostEqual(self.mock_adb.taps[0][1] / self.gw_h, 0.472, delta=0.04)
+
+        # Ngay sau khi Type A vừa đóng bằng [X], nếu MSS chụp trúng frame fade-out thì PHẢI bỏ qua (0 swipe, 0 tap [X] lần 2)
+        self.mock_adb.clear()
+        with patch("modules.rally.safe_grab", side_effect=make_mock_grab(page0_grey)):
+            is_pop_ghost, _ = rally._handle_rally_detail_popup(
+                mss_dummy, self.vp, self.mock_adb, self.stop_event, allow_type_d_close_x=False
+            )
+        self.assertFalse(is_pop_ghost)
+        self.assertEqual(len(self.mock_adb.taps), 0)
+        self.assertEqual(len(self.mock_adb.swipes), 0)
+
+    def test_case_32_type_a_miss_tap_opens_type_b_exits_via_purple_back(self):
+        """Nếu tap nút trong Type A bị trượt sang thẻ 'Đã tham gia' làm mở Type B -> Tự bấm Back tím thoát, không kẹt vòng vuốt."""
+        type_a_green = self._create_blank_frame(bg_bgr=(115, 65, 85))
+        type_a_green[0:int(self.gw_h * 0.145), :] = (35, 28, 35)
+        type_a_green[int(self.gw_h * 0.145):int(self.gw_h * 0.195), :] = (46, 36, 44)
+        type_a_green[int(self.gw_h * 0.35):int(self.gw_h * 0.40), int(self.gw_w * 0.60):int(self.gw_w * 0.88)] = (35, 200, 50)
+        type_a_green[int(self.gw_h * 0.915):self.gw_h, :] = (30, 22, 26)
+        type_a_green[int(self.gw_h * 0.935):int(self.gw_h * 0.97), int(self.gw_w * 0.47):int(self.gw_w * 0.53)] = (245, 245, 245)
+
+        type_b_joined = self._create_blank_frame()
+        self._draw_popup_card(type_b_joined)
+        self._draw_purple_back_btn(type_b_joined)
+        type_b_joined[int(self.gw_h * 0.90):int(self.gw_h * 0.96), int(self.gw_w * 0.60):int(self.gw_w * 0.85)] = (150, 150, 150)
+
+        def mock_grab_type_b(sct, mon):
+            cur = type_a_green if len(self.mock_adb.taps) == 0 else type_b_joined
+            return make_mock_grab(cur)(sct, mon)
+
+        self.mock_adb.clear()
+        with patch("modules.rally.safe_grab", side_effect=mock_grab_type_b):
+            is_pop, _ = rally._handle_rally_detail_popup(
+                None, self.vp, self.mock_adb, self.stop_event, allow_type_d_close_x=False
+            )
+        self.assertTrue(is_pop)
+        self.assertEqual(len(self.mock_adb.swipes), 0, "Đã chuyển sang Type B thì không được tiếp tục vuốt Type A!")
+        self.assertEqual(len(self.mock_adb.taps), 2)  # 1 tap trên Type A + 1 tap Back tím thoát Type B
+        self.assertAlmostEqual(self.mock_adb.taps[-1][0] / self.gw_w, config.RALLY_POPUP_BACK_X, delta=0.03)
+        self.assertAlmostEqual(self.mock_adb.taps[-1][1] / self.gw_h, config.RALLY_POPUP_BACK_Y, delta=0.03)
+
+    def test_case_33_dune_chat_repeat_joined_card_locks_cooldown(self):
+        """Nếu bấm cùng 1 thẻ Chat trả JOINED 2 lần liên tiếp trong cửa sổ ngắn (thẻ vẫn còn xanh) -> Khóa thẻ 45s cắt vòng lặp."""
+        chat_frame = self._create_chat_frame(include_green_btn=True, lien_minh_active=True)
+        btns = rally._find_chat_join_buttons(chat_frame)
+        self.assertEqual(len(btns), 1)
+        sig = rally._extract_chat_card_signature(chat_frame, btns[0][1])
+
+        with patch("modules.rally._handle_rally_detail_popup", return_value=(True, True)):
+            res1 = rally._tap_chat_join_and_handle_popup(None, self.vp, self.mock_adb, btns[0], self.stop_event, card_sig=sig)
+            res2 = rally._tap_chat_join_and_handle_popup(None, self.vp, self.mock_adb, btns[0], self.stop_event, card_sig=sig)
+
+        self.assertEqual(res1, "JOINED")
+        self.assertEqual(res2, "POPUP_HANDLED")
+        filtered = rally._filter_chat_buttons_by_cooldown(btns, chat_frame, self.gw_h)
+        self.assertEqual(len(filtered), 0, "Thẻ Chat lặp lại liên tiếp phải bị khóa khỏi lượt quét tiếp theo!")
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestRallyCases)
