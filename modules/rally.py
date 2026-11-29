@@ -198,9 +198,13 @@ def _detect_type_a_sheet(screen_crop: np.ndarray, require_card: bool = True) -> 
     gw_h, gw_w = screen_crop.shape[:2]
 
     # Lưu ý badge '18+ Chơi quá 180 phút' có thể đè chữ trắng lên phần trái header thấp -> kiểm tra thêm phần phải + viền tím thân bảng.
+    # Khi cửa sổ tỉ lệ cao (vd 9:16.8) và thẻ vàng/trắng đầu danh sách cuộn lên sát dưới header, dải header tối nằm ở 0.115..0.160 thay vì 0.15..0.195.
     tab_low = screen_crop[int(gw_h * 0.15):int(gw_h * 0.22), int(gw_w * 0.03):int(gw_w * 0.40)]
     tab_low_right = screen_crop[int(gw_h * 0.15):int(gw_h * 0.22), int(gw_w * 0.25):int(gw_w * 0.42)]
     hdr_band_low = screen_crop[int(gw_h * 0.15):int(gw_h * 0.195), int(gw_w * 0.22):int(gw_w * 0.48)]
+    hdr_mid_y1 = float(getattr(config, "RALLY_TYPE_A_LOW_HDR_MID_Y1", 0.115))
+    hdr_mid_y2 = float(getattr(config, "RALLY_TYPE_A_LOW_HDR_MID_Y2", 0.160))
+    hdr_band_mid = screen_crop[int(gw_h * hdr_mid_y1):int(gw_h * hdr_mid_y2), int(gw_w * 0.22):int(gw_w * 0.48)]
     top_dim_low = screen_crop[int(gw_h * 0.09):int(gw_h * 0.14), int(gw_w * 0.20):int(gw_w * 0.80)]
     left_margin_low = screen_crop[int(gw_h * 0.25):int(gw_h * 0.85), int(gw_w * 0.005):int(gw_w * 0.035)]
     left_margin_purple_ratio = 0.0
@@ -220,6 +224,7 @@ def _detect_type_a_sheet(screen_crop: np.ndarray, require_card: bool = True) -> 
                 and (
                     (tab_low_right.size > 0 and float(np.mean(tab_low_right)) < 70.0)
                     or (hdr_band_low.size > 0 and float(np.mean(hdr_band_low)) < 75.0)
+                    or (hdr_band_mid.size > 0 and float(np.mean(hdr_band_mid)) < 75.0)
                 )
             )
         )

@@ -1456,6 +1456,50 @@ class TestRallyCases(unittest.TestCase):
         filtered = rally._filter_chat_buttons_by_cooldown(btns, chat_frame, self.gw_h)
         self.assertEqual(len(filtered), 0, "Thẻ Chat lặp lại liên tiếp phải bị khóa khỏi lượt quét tiếp theo!")
 
+    def test_case_34_type_a_shifted_header_bright_card_no_chat_loop(self):
+        """Type A bị cuộn làm thẻ vàng sáng đẩy lên sát header ở 0.115..0.165 -> Vẫn phải nhận diện & đóng [X], không kẹt loop Mở Chat."""
+        f = self._create_blank_frame(bg_bgr=(115, 65, 85))
+        f[0:int(self.gw_h * 0.115), :] = (35, 28, 35)
+        f[int(self.gw_h * 0.115):int(self.gw_h * 0.165), :] = (46, 36, 44)
+        # Thẻ vàng sáng cuộn sát dưới header khiến 0.175..0.34 sáng (> 90 trên tab_low / hdr_band_low)
+        f[int(self.gw_h * 0.175):int(self.gw_h * 0.34), int(self.gw_w * 0.06):int(self.gw_w * 0.90)] = (100, 185, 225)
+        f[int(self.gw_h * 0.22):int(self.gw_h * 0.27), int(self.gw_w * 0.60):int(self.gw_w * 0.88)] = (150, 150, 150)
+        f[int(self.gw_h * 0.915):self.gw_h, :] = (30, 22, 26)
+        f[int(self.gw_h * 0.935):int(self.gw_h * 0.97), int(self.gw_w * 0.47):int(self.gw_w * 0.53)] = (245, 245, 245)
+
+        is_a, _, has_card = rally._detect_type_a_sheet(f, require_card=True)
+        self.assertTrue(is_a)
+        self.assertTrue(has_card)
+
+        self.mock_adb.clear()
+        with patch("modules.rally.safe_grab", side_effect=make_mock_grab(f)):
+            is_pop, is_join = rally._handle_rally_detail_popup(
+                None, self.vp, self.mock_adb, self.stop_event, allow_type_d_close_x=False
+            )
+        self.assertTrue(is_pop)
+        self.assertFalse(is_join)
+        self.assertEqual(len(self.mock_adb.taps), 1)
+        self.assertAlmostEqual(self.mock_adb.taps[0][1] / self.gw_h, 0.952, delta=0.03)
+
+        # Kiểm tra ảnh thực tế BlueStacks bị kẹt loop Mở Chat (08b6aaa4) với crop titlebar chuẩn tại y=56
+        p_stuck = r"C:\Users\ADMIN\.gemini\antigravity\brain\ccc4caa8-32ef-40c7-8a1c-26e2ddf56bb4\.user_uploaded\media_1795917795135_08b6aaa4.jpg"
+        if os.path.exists(p_stuck):
+            raw_s = cv2.imread(p_stuck)
+            hs, ws = raw_s.shape[:2]
+            for sr_px in (0, 63):
+                vp_s = raw_s[56:hs, 0:ws - sr_px]
+                gh_s, gw_s = vp_s.shape[:2]
+                self.mock_adb.clear()
+                self.mock_adb.screen_size = (gw_s, gh_s)
+                with patch("modules.rally.safe_grab", side_effect=make_mock_grab(vp_s)):
+                    ip_s, ij_s = rally._handle_rally_detail_popup(
+                        None, (0, 0, gw_s, gh_s), self.mock_adb, self.stop_event, allow_type_d_close_x=False
+                    )
+                self.assertTrue(ip_s, f"Ảnh kẹt Type A (sr={sr_px}) phải được nhận diện & thoát bằng [X]!")
+                self.assertFalse(ij_s)
+                self.assertEqual(len(self.mock_adb.taps), 1)
+                self.assertAlmostEqual(self.mock_adb.taps[0][1] / gh_s, 0.945, delta=0.03)
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestRallyCases)
