@@ -4,7 +4,7 @@ Giao diện người dùng COC AutoMaster - Thiết kế tối giản, gọn nh�
 
 import time
 import threading
-from typing import Optional, Tuple
+from typing import Optional, Tuple, List, Dict, Any
 
 import customtkinter as ctk
 
@@ -13,7 +13,14 @@ try:
 except ImportError:
     pywinstyles = None
 
-from core.viewport import setup_windows_environment, find_emulator_window, get_game_viewport, screen_to_android
+import config
+from core.viewport import (
+    setup_windows_environment,
+    find_all_emulator_windows,
+    get_viewport_by_hwnd,
+    match_window_to_adb_serial,
+    screen_to_android,
+)
 from core.adb_manager import ADBManager
 from modules.rally import run_rally_loop
 from modules.fishing import run_fishing_loop
@@ -49,7 +56,7 @@ class HelpDialog(ctk.CTkToplevel):
 
         self._build_content()
 
-        width, height = 440, 470
+        width, height = 450, 625
         try:
             x = max(0, parent.winfo_x() + (parent.winfo_width() - width) // 2)
             y = max(0, parent.winfo_y() + (parent.winfo_height() - height) // 2)
@@ -115,10 +122,22 @@ class HelpDialog(ctk.CTkToplevel):
             "  (tắt Eco Mode của BlueStacks để game không bị dừng hình).",
         )
         self._add_section(
-            "3. Chế độ & Phím tắt",
-            "• Auto Rally: Map Thường (zoom toàn cảnh) hoặc Sa Hải Dune (Chat)\n"
+            "3. Chế độ, Treo 2 Acc & Phím tắt",
+            "• Auto Rally: Tự mở Chat Liên Minh & tham gia Rally (Gold Rush / Dune)\n"
             "• Auto Câu Cá: Mở sẵn hồ câu · Hỗ trợ Chiếm chuột (0.02s) / Click ảo\n"
-            "• Auto Phiêu Lưu: Mở sẵn Mê Cung · Phím F8: Bật/Tắt nhanh · Discord: 9m0m",
+            "• Auto Phiêu Lưu: Hỗ trợ Tiếng Việt & Tiếng Anh · Discord: 9m0m\n"
+            "• Treo 2 giả lập: Mở 2 cửa sổ app, chọn riêng từng Giả lập\n"
+            "  và đổi phím tắt (F8 / F9) để điều khiển độc lập từng acc.",
+        )
+        self._add_section(
+            "4. Auto Phiêu Lưu: Chiến lược EV & Đuốc",
+            "• Tối ưu Bạc (EV): Gặp Zobo tự đọc % Thắng & tổng bạc Ba lô ->\n"
+            "  EV dương (lãi > rủi ro mất 30%) bấm Đánh, EV âm bấm Rút Lui.\n"
+            "• EV + Bảo vệ S: Có đồ hạng S -> Rút ngay; chưa có S -> tính theo EV.\n"
+            "• Bảo vệ Grade S: Có S -> Rút; chưa có S -> luôn Đánh (không tính EV).\n"
+            "• Luôn Đánh: Gặp Zobo đánh 100%, bỏ qua kiểm tra Ba lô.\n"
+            "• Nâng đuốc: Chọn tay Lv.1..5 theo mốc Xu Bạc (0/900k/1.9M/5M/14M);\n"
+            "  icon cánh tay Lv.1..3 trên màn hình là cấp đồng đội online.",
         )
 
         ctk.CTkButton(
@@ -134,6 +153,10 @@ class HelpDialog(ctk.CTkToplevel):
         ).pack(fill="x", padx=16, pady=(8, 12))
 
 
+NO_TARGET_LABEL = "Chưa tìm thấy giả lập"
+NO_ADB_LABEL = "Chưa tìm thấy cổng ADB"
+
+
 class AutoApp(ctk.CTk):
     """Cửa sổ điều khiển chính của COC AutoMaster."""
 
@@ -141,8 +164,8 @@ class AutoApp(ctk.CTk):
         super().__init__()
 
         self.title("COC AutoMaster")
-        self.geometry("470x650")
-        self.minsize(430, 560)
+        self.geometry("470x670")
+        self.minsize(430, 580)
         self.resizable(True, True)
         self.configure(fg_color=BG_CANVAS)
 
@@ -156,15 +179,40 @@ class AutoApp(ctk.CTk):
 
         self.adb = ADBManager()
         self.emulator_win = None
+        self.selected_win_info: Optional[Dict[str, Any]] = None
+        self.selected_hwnd: Optional[int] = None
         self.game_vp: Optional[Tuple[int, int, int, int]] = None
+
+        self.detected_windows: List[Dict[str, Any]] = []
+        self.detected_adb_devices: List[Dict[str, str]] = []
+        self._target_label_to_pair: Dict[str, Tuple[Optional[Dict[str, Any]], Optional[str]]] = {}
+        self._adb_label_to_serial: Dict[str, str] = {}
+        self._show_adb_override: bool = False
 
         self.worker_thread: Optional[threading.Thread] = None
         self.stop_event = threading.Event()
         self.is_running = False
         self.selected_mode = "rally"
-        self.rally_mode = "map"
+        self.rally_mode = "chat"
         self.capture_mode = "mss"
         self.fishing_click_mode = "mouse"
+        self.adventure_strategy: str = getattr(config, "PHIEULUU_DEFAULT_STRATEGY", "silver_ev")
+        self.adventure_torch_override: int = int(getattr(config, "PHIEULUU_DEFAULT_TORCH_BONUS", 0))
+        self._adv_strategy_map: Dict[str, str] = {
+            "Tối ưu Bạc (EV)": "silver_ev",
+            "EV + Bảo vệ S": "smart_hybrid",
+            "Bảo vệ Grade S": "protect_s",
+            "Luôn Đánh": "always_fight",
+        }
+        self._adv_torch_map: Dict[str, int] = {
+            "Lv.1 (+0 · Mặc định)": 0,
+            "Lv.2 (+2 · 900k Bạc)": 2,
+            "Lv.3 (+4 · 1.9M Bạc)": 4,
+            "Lv.4 (+6 · 5M Bạc)": 6,
+            "Lv.5 (+8 · 14M Bạc)": 8,
+        }
+        self.selected_hotkey: str = getattr(config, "DEFAULT_HOTKEY", "F8")
+        self._hotkey_handle = None
 
         self._build_header()
         self._build_device_card()
@@ -173,7 +221,7 @@ class AutoApp(ctk.CTk):
         self._build_log_card()
 
         self._last_toggle_time: float = 0.0
-        self._setup_global_hotkey()
+        self._apply_global_hotkey(self.selected_hotkey)
         self.protocol("WM_DELETE_WINDOW", self.on_closing)
 
         self._refresh_option_rows()
@@ -205,18 +253,80 @@ class AutoApp(ctk.CTk):
             command=self.open_help_dialog,
         ).pack(side="right")
 
+        hotkey_values = list(getattr(config, "AVAILABLE_HOTKEYS", ["F8", "F9", "F10", "F11", "Tắt"]))
+        self.opt_hotkey = ctk.CTkOptionMenu(
+            header,
+            values=hotkey_values,
+            width=68,
+            height=26,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            fg_color=BTN_GHOST_BG,
+            button_color=BTN_GHOST_BORDER,
+            button_hover_color=BTN_GHOST_HOVER,
+            dropdown_fg_color=BG_SURFACE,
+            dropdown_hover_color=BTN_GHOST_HOVER,
+            dropdown_text_color=TEXT_PRIMARY,
+            text_color=TEXT_PRIMARY,
+            corner_radius=7,
+            command=self._on_hotkey_changed,
+        )
+        self.opt_hotkey.set(self.selected_hotkey)
+        self.opt_hotkey.pack(side="right", padx=(4, 6))
+
+        ctk.CTkLabel(
+            header,
+            text="Phím:",
+            font=ctk.CTkFont(family="Segoe UI", size=11),
+            text_color=TEXT_SUBTLE,
+        ).pack(side="right")
+
     def open_help_dialog(self) -> None:
         if hasattr(self, "_help_dlg") and self._help_dlg is not None and self._help_dlg.winfo_exists():
             self._help_dlg.focus_force()
             return
         self._help_dlg = HelpDialog(self)
 
-    def _setup_global_hotkey(self) -> None:
+    def _clear_global_hotkey(self) -> None:
         try:
             import keyboard
-            keyboard.add_hotkey("F8", lambda: self.after(0, self.toggle_auto))
+            if self._hotkey_handle is not None:
+                keyboard.remove_hotkey(self._hotkey_handle)
+                self._hotkey_handle = None
         except Exception:
-            self.bind("<F8>", lambda e: self.toggle_auto())
+            self._hotkey_handle = None
+        for key_name in ("F8", "F9", "F10", "F11"):
+            try:
+                self.unbind(f"<{key_name}>")
+            except Exception:
+                pass
+
+    def _apply_global_hotkey(self, key_name: str) -> None:
+        self._clear_global_hotkey()
+        self.selected_hotkey = key_name
+        if key_name == "Tắt":
+            return
+        try:
+            import keyboard
+            self._hotkey_handle = keyboard.add_hotkey(key_name, lambda: self.after(0, self.toggle_auto))
+        except Exception:
+            self.bind(f"<{key_name}>", lambda e: self.toggle_auto())
+
+    def _toggle_btn_label(self, running: bool) -> str:
+        hk_suffix = f" ({self.selected_hotkey})" if self.selected_hotkey != "Tắt" else ""
+        if running:
+            return f"ĐANG CHẠY — DỪNG{hk_suffix}"
+        return f"BẮT ĐẦU{hk_suffix}"
+
+    def _on_hotkey_changed(self, choice: str) -> None:
+        if self.is_running:
+            self.opt_hotkey.set(self.selected_hotkey)
+            return
+        self._apply_global_hotkey(choice)
+        self.btn_toggle.configure(text=self._toggle_btn_label(self.is_running))
+        if choice == "Tắt":
+            self.log("Đã tắt phím tắt toàn cục cho cửa sổ app này.")
+        else:
+            self.log(f"Phím tắt cửa sổ này: {choice}")
 
     def toggle_auto(self) -> None:
         now = time.time()
@@ -309,6 +419,85 @@ class AutoApp(ctk.CTk):
             command=self.test_single_click,
         )
         self.btn_test.pack(side="left")
+
+        # Đường kẻ phân cách mảnh
+        ctk.CTkFrame(card, height=1, fg_color=BORDER_SUBTLE).pack(fill="x", padx=12, pady=(0, 8))
+
+        # Khu vực chọn giả lập (1 dòng gọn tự ghép Cửa sổ + ADB; nút 'ADB' để chỉnh tay khi cần)
+        selector_box = ctk.CTkFrame(card, fg_color="transparent")
+        selector_box.pack(fill="x", padx=12, pady=(0, 10))
+
+        target_row = ctk.CTkFrame(selector_box, fg_color="transparent")
+        target_row.pack(fill="x")
+        ctk.CTkLabel(
+            target_row,
+            text="Giả lập",
+            width=52,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            text_color=TEXT_SUBTLE,
+            anchor="w",
+        ).pack(side="left")
+        self.opt_target = ctk.CTkOptionMenu(
+            target_row,
+            values=[NO_TARGET_LABEL],
+            height=26,
+            font=ctk.CTkFont(family="Segoe UI", size=11),
+            fg_color=BG_INSET,
+            button_color=BTN_GHOST_BG,
+            button_hover_color=BTN_GHOST_HOVER,
+            dropdown_fg_color=BG_SURFACE,
+            dropdown_hover_color=BTN_GHOST_HOVER,
+            dropdown_text_color=TEXT_PRIMARY,
+            text_color=TEXT_PRIMARY,
+            corner_radius=7,
+            dynamic_resizing=False,
+            command=self._on_target_selected,
+        )
+        self.opt_target.pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+        self.btn_adb_override = ctk.CTkButton(
+            target_row,
+            text="ADB",
+            width=42,
+            height=26,
+            font=ctk.CTkFont(family="Segoe UI", size=10, weight="bold"),
+            fg_color=BTN_GHOST_BG,
+            hover_color=BTN_GHOST_HOVER,
+            border_width=1,
+            border_color=BTN_GHOST_BORDER,
+            corner_radius=7,
+            text_color=TEXT_MUTED,
+            command=self._toggle_adb_override,
+        )
+        self.btn_adb_override.pack(side="right")
+
+        # Dòng chọn tay Cổng ADB (mặc định ẩn, chỉ hiện khi bấm nút ADB hoặc khi không tự ghép được)
+        self.adb_override_row = ctk.CTkFrame(selector_box, fg_color="transparent")
+        ctk.CTkLabel(
+            self.adb_override_row,
+            text="Cổng ADB",
+            width=52,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            text_color=TEXT_SUBTLE,
+            anchor="w",
+        ).pack(side="left")
+        self.opt_adb = ctk.CTkOptionMenu(
+            self.adb_override_row,
+            values=[NO_ADB_LABEL],
+            height=26,
+            font=ctk.CTkFont(family="Consolas", size=11),
+            fg_color=BG_INSET,
+            button_color=BTN_GHOST_BG,
+            button_hover_color=BTN_GHOST_HOVER,
+            dropdown_fg_color=BG_SURFACE,
+            dropdown_hover_color=BTN_GHOST_HOVER,
+            dropdown_text_color=TEXT_PRIMARY,
+            text_color=TEXT_PRIMARY,
+            corner_radius=7,
+            dynamic_resizing=False,
+            command=self._on_adb_selected,
+        )
+        self.opt_adb.pack(side="left", fill="x", expand=True)
 
     def _make_segmented_row(self, parent, label_text: str, left_text: str, right_text: str, on_left, on_right):
         """Tạo một hàng tùy chọn 2 cột gọn gàng: Nhãn bên trái + 2 nút chuyển bên phải."""
@@ -433,14 +622,6 @@ class AutoApp(ctk.CTk):
         self.options_container = ctk.CTkFrame(self.card_control, fg_color="transparent")
         self.options_container.pack(fill="x", padx=12)
 
-        self.row_rally_map, self.btn_rally_map, self.btn_rally_dune = self._make_segmented_row(
-            self.options_container,
-            "Bản đồ",
-            "Map Thường",
-            "Sa Hải Dune",
-            lambda: self._set_rally_mode("map"),
-            lambda: self._set_rally_mode("dune"),
-        )
         self.row_capture, self.btn_cap_mss, self.btn_cap_adb = self._make_segmented_row(
             self.options_container,
             "Đọc ảnh",
@@ -457,6 +638,63 @@ class AutoApp(ctk.CTk):
             lambda: self._set_fishing_click_mode("mouse"),
             lambda: self._set_fishing_click_mode("adb"),
         )
+
+        # Tùy chọn riêng cho Auto Phiêu Lưu: Chiến lược Zobo & Nâng Đuốc
+        self.row_adv_strategy = ctk.CTkFrame(self.options_container, fg_color="transparent")
+        ctk.CTkLabel(
+            self.row_adv_strategy,
+            text="Chiến lược",
+            width=64,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            text_color=TEXT_SUBTLE,
+            anchor="w",
+        ).pack(side="left")
+        self.opt_adv_strategy = ctk.CTkOptionMenu(
+            self.row_adv_strategy,
+            values=list(self._adv_strategy_map.keys()),
+            height=28,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            fg_color=BTN_GHOST_BG,
+            button_color=BTN_GHOST_BORDER,
+            button_hover_color=BTN_GHOST_HOVER,
+            dropdown_fg_color=BG_SURFACE,
+            dropdown_hover_color=BTN_GHOST_HOVER,
+            dropdown_text_color=TEXT_PRIMARY,
+            text_color=TEXT_PRIMARY,
+            corner_radius=7,
+            dynamic_resizing=False,
+            command=self._on_adventure_strategy_changed,
+        )
+        self.opt_adv_strategy.set("Tối ưu Bạc (EV)")
+        self.opt_adv_strategy.pack(side="left", fill="x", expand=True)
+
+        self.row_adv_torch = ctk.CTkFrame(self.options_container, fg_color="transparent")
+        ctk.CTkLabel(
+            self.row_adv_torch,
+            text="Nâng đuốc",
+            width=64,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            text_color=TEXT_SUBTLE,
+            anchor="w",
+        ).pack(side="left")
+        self.opt_adv_torch = ctk.CTkOptionMenu(
+            self.row_adv_torch,
+            values=list(self._adv_torch_map.keys()),
+            height=28,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            fg_color=BTN_GHOST_BG,
+            button_color=BTN_GHOST_BORDER,
+            button_hover_color=BTN_GHOST_HOVER,
+            dropdown_fg_color=BG_SURFACE,
+            dropdown_hover_color=BTN_GHOST_HOVER,
+            dropdown_text_color=TEXT_PRIMARY,
+            text_color=TEXT_PRIMARY,
+            corner_radius=7,
+            dynamic_resizing=False,
+            command=self._on_adventure_torch_changed,
+        )
+        self.opt_adv_torch.set("Lv.1 (+0 · Mặc định)")
+        self.opt_adv_torch.pack(side="left", fill="x", expand=True)
 
         # 1 dòng gợi ý ngắn gọn duy nhất
         self.lbl_mode_hint = ctk.CTkLabel(
@@ -475,41 +713,47 @@ class AutoApp(ctk.CTk):
 
     def _update_mode_hint(self) -> None:
         if self.selected_mode == "rally":
-            map_txt = "Canh Chat Liên Minh" if self.rally_mode == "dune" else "Zoom toàn cảnh 4 phe"
             cap_txt = "Chạy ngầm ADB (che/thu nhỏ vẫn chạy, tắt Eco Mode)" if self.capture_mode == "adb" else "Hiển thị MSS (không che/thu nhỏ giả lập)"
-            self.lbl_mode_hint.configure(text=f"{map_txt} · {cap_txt}")
+            self.lbl_mode_hint.configure(text=f"Canh Chat Liên Minh (Gold Rush & Dune) · {cap_txt}")
         elif self.selected_mode == "fishing":
             click_txt = "Phản xạ 0.02s (tạm giữ chuột khi giật)" if self.fishing_click_mode == "mouse" else "ADB ngầm (trễ ~300ms)"
             self.lbl_mode_hint.configure(text=f"{click_txt} · Không che hoặc thu nhỏ giả lập")
         else:
             cap_txt = "Chạy ngầm ADB (che/thu nhỏ vẫn chạy, tắt Eco Mode)" if self.capture_mode == "adb" else "Hiển thị MSS (không che/thu nhỏ giả lập)"
-            self.lbl_mode_hint.configure(text=f"Tự vượt ải & chống kẹt · {cap_txt}")
+            strat_label = self.opt_adv_strategy.get() if hasattr(self, "opt_adv_strategy") else "Tối ưu Bạc (EV)"
+            self.lbl_mode_hint.configure(text=f"{strat_label} · {cap_txt}")
 
     def _refresh_option_rows(self) -> None:
-        self.row_rally_map.pack_forget()
         self.row_capture.pack_forget()
         self.row_fishing.pack_forget()
+        self.row_adv_strategy.pack_forget()
+        self.row_adv_torch.pack_forget()
 
         if self.selected_mode == "rally":
-            self.row_rally_map.pack(fill="x", pady=(0, 6))
             self.row_capture.pack(fill="x", pady=(0, 4))
         elif self.selected_mode == "fishing":
             self.row_fishing.pack(fill="x", pady=(0, 4))
         elif self.selected_mode == "adventure":
+            self.row_adv_strategy.pack(fill="x", pady=(0, 6))
+            self.row_adv_torch.pack(fill="x", pady=(0, 6))
             self.row_capture.pack(fill="x", pady=(0, 4))
 
         self._update_mode_hint()
 
-    def _set_rally_mode(self, rmode: str) -> None:
+    def _on_adventure_strategy_changed(self, label: str) -> None:
         if self.is_running:
             return
-        self.rally_mode = rmode
-        if rmode == "map":
-            self._update_pair_style(self.btn_rally_map, self.btn_rally_dune)
-            self.log("Rally: Map Thường")
-        else:
-            self._update_pair_style(self.btn_rally_dune, self.btn_rally_map)
-            self.log("Rally: Sa Hải Dune (Chat)")
+        self.adventure_strategy = self._adv_strategy_map.get(label, "silver_ev")
+        self.log(f"Phiêu lưu: Chiến lược -> {label}")
+        self._update_mode_hint()
+
+    def _on_adventure_torch_changed(self, label: str) -> None:
+        if self.is_running:
+            return
+        self.adventure_torch_override = int(
+            self._adv_torch_map.get(label, getattr(config, "PHIEULUU_DEFAULT_TORCH_BONUS", 0))
+        )
+        self.log(f"Phiêu lưu: Nâng đuốc -> {label}")
         self._update_mode_hint()
 
     def _set_capture_mode(self, cmode: str) -> None:
@@ -560,10 +804,10 @@ class AutoApp(ctk.CTk):
         self._refresh_option_rows()
 
     def _build_action_button(self) -> None:
-        """1 nút điều khiển chính duy nhất (Bắt đầu / Dừng), đồng bộ với phím F8."""
+        """1 nút điều khiển chính duy nhất (Bắt đầu / Dừng), đồng bộ với phím tắt."""
         self.btn_toggle = ctk.CTkButton(
             self,
-            text="BẮT ĐẦU (F8)",
+            text=self._toggle_btn_label(False),
             height=42,
             font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
             fg_color="#059669",
@@ -640,37 +884,286 @@ class AutoApp(ctk.CTk):
     def clear_log(self) -> None:
         self.txt_log.delete("1.0", "end")
 
-    def refresh_connection(self) -> None:
-        """Quét cửa sổ game và kết nối cổng ADB trên luồng ngầm."""
-        def _worker():
-            self.log("Đang quét giả lập và kết nối ADB...")
-            self.emulator_win = find_emulator_window()
+    def _build_target_options(
+        self,
+        windows: List[Dict[str, Any]],
+        devices: List[Dict[str, str]],
+    ) -> List[str]:
+        """Gộp Cửa sổ giả lập + Cổng ADB tương ứng thành 1 danh sách chọn duy nhất."""
+        self._target_label_to_pair.clear()
+        labels: List[str] = []
+        used_labels: set = set()
+        paired_serials: set = set()
 
-            if not self.emulator_win:
-                self.after(0, lambda: self._set_device_status("#ef4444", "Chưa tìm thấy giả lập", "Hãy mở BlueStacks / LDPlayer trước"))
-                self.log("[Cảnh báo] Chưa tìm thấy cửa sổ giả lập trên màn hình.")
+        for win in windows:
+            matched_serial = match_window_to_adb_serial(win, devices)
+            if matched_serial:
+                paired_serials.add(matched_serial)
+
+            base = win["title"]
+            if win.get("is_minimized"):
+                base = f"{base} [Thu nhỏ]"
+            if matched_serial:
+                base = f"{base} · {matched_serial}"
+
+            label = base
+            if label in used_labels:
+                label = f"{base} (#{win['hwnd']})"
+            used_labels.add(label)
+            self._target_label_to_pair[label] = (win, matched_serial)
+            labels.append(label)
+
+        # Thêm các thiết bị ADB chưa ghép được với cửa sổ nào (hữu ích khi chạy ngầm ADB thuần)
+        for dev in devices:
+            serial = dev["serial"]
+            if serial in paired_serials:
+                continue
+            label = f"ADB ngầm · {dev['label']}"
+            if label in used_labels:
+                label = f"ADB ngầm · {serial}"
+            used_labels.add(label)
+            self._target_label_to_pair[label] = (None, serial)
+            labels.append(label)
+
+        if not labels:
+            self._target_label_to_pair[NO_TARGET_LABEL] = (None, None)
+            labels.append(NO_TARGET_LABEL)
+
+        return labels
+
+    def _build_adb_options(self, devices: List[Dict[str, str]]) -> List[str]:
+        """Tạo danh sách nhãn duy nhất cho dropdown Cổng ADB (chế độ chỉnh tay)."""
+        self._adb_label_to_serial.clear()
+        if not devices:
+            return [NO_ADB_LABEL]
+
+        labels: List[str] = []
+        for dev in devices:
+            label = dev["label"]
+            if label in self._adb_label_to_serial:
+                label = f"{dev['serial']}"
+            self._adb_label_to_serial[label] = dev["serial"]
+            labels.append(label)
+        return labels
+
+    def _set_adb_override_visible(self, visible: bool) -> None:
+        """Ẩn/hiện dòng chọn tay Cổng ADB khi cần thiết."""
+        self._show_adb_override = visible
+        if visible:
+            self.adb_override_row.pack(fill="x", pady=(6, 0))
+            self.btn_adb_override.configure(
+                fg_color=ACCENT_BLUE,
+                hover_color=ACCENT_BLUE_HOVER,
+                border_color=ACCENT_BLUE,
+                text_color="#ffffff",
+            )
+        else:
+            self.adb_override_row.pack_forget()
+            self.btn_adb_override.configure(
+                fg_color=BTN_GHOST_BG,
+                hover_color=BTN_GHOST_HOVER,
+                border_color=BTN_GHOST_BORDER,
+                text_color=TEXT_MUTED,
+            )
+
+    def _toggle_adb_override(self) -> None:
+        if self.is_running:
+            return
+        self._set_adb_override_visible(not self._show_adb_override)
+
+    def _apply_window_selection(self, win_info: Optional[Dict[str, Any]]) -> None:
+        """Cập nhật cửa sổ giả lập đang gắn với phiên app hiện tại."""
+        self.selected_win_info = win_info
+        if win_info is None:
+            self.selected_hwnd = None
+            self.emulator_win = None
+            self.game_vp = None
+            return
+
+        self.selected_hwnd = int(win_info["hwnd"])
+        self.emulator_win = win_info.get("window")
+        self.game_vp = get_viewport_by_hwnd(self.selected_hwnd, win_info.get("title", ""))
+
+    def _sync_screen_size_orientation(self) -> None:
+        if not self.adb.screen_size or not self.game_vp:
+            return
+        sw, sh = self.adb.screen_size
+        vw, vh = self.game_vp[2], self.game_vp[3]
+        if (vw < vh and sw > sh) or (vw > vh and sw < sh):
+            self.adb.screen_size = (sh, sw)
+
+    def _update_device_card_summary(self) -> None:
+        """Cập nhật đèn trạng thái, thông tin tóm tắt và tiêu đề cửa sổ app."""
+        serial = self.adb.active_serial
+        win_title = self.selected_win_info["title"] if self.selected_win_info else ""
+
+        if self.selected_hwnd and not self.game_vp:
+            self.game_vp = get_viewport_by_hwnd(self.selected_hwnd, win_title)
+        self._sync_screen_size_orientation()
+
+        if serial and self.adb.screen_size and self.adb.screen_size[0] > 0:
+            sw, sh = self.adb.screen_size
+            if self.game_vp:
+                vw, vh = self.game_vp[2], self.game_vp[3]
+                vp_txt = f"VP {vw}x{vh}"
+            elif self.selected_win_info and self.selected_win_info.get("is_minimized"):
+                vp_txt = "Thu nhỏ (ADB)"
+            else:
+                vp_txt = "Chạy ngầm ADB"
+
+            display_name = win_title or "Chế độ chạy ngầm ADB"
+            details = f"{serial} · {sw}x{sh} · {vp_txt}"
+            self._set_device_status("#10b981", display_name, details)
+            short_title = win_title if win_title else serial
+            self.title(f"COC AutoMaster — {short_title} ({serial})")
+        elif serial:
+            display_name = win_title or "Thiết bị ADB"
+            self._set_device_status("#f59e0b", f"{display_name} (Đang lấy kích thước)", f"{serial} · Thử quét lại nếu cần")
+            self.title(f"COC AutoMaster — {serial}")
+        elif self.selected_win_info:
+            self._set_device_status("#f59e0b", f"{win_title} (Cần bật ADB)", "Bật Cầu gỡ lỗi Android (ADB) trong Cài đặt")
+            self.title(f"COC AutoMaster — {win_title}")
+        else:
+            self._set_device_status("#ef4444", "Chưa tìm thấy giả lập", "Hãy mở giả lập và bật ADB rồi bấm Quét lại")
+            self.title("COC AutoMaster")
+
+    def _connect_serial_async(self, serial: str, reason: str = "") -> None:
+        """Kết nối tới một ADB serial chỉ định trên luồng ngầm."""
+        def _worker():
+            ok = self.adb.connect_device(serial)
+            def _on_done():
+                self._update_device_card_summary()
+                if ok:
+                    msg = f"Đã kết nối ADB: {serial}"
+                    if reason:
+                        msg = f"{msg} ({reason})"
+                    self.log(msg)
+                else:
+                    self.log(f"[Cảnh báo] Không kết nối được ADB {serial}: {self.adb.last_error}")
+            self.after(0, _on_done)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _sync_adb_dropdown_selection(self, serial: Optional[str]) -> None:
+        if not serial:
+            self.opt_adb.set(NO_ADB_LABEL)
+            return
+        for lbl, ser in self._adb_label_to_serial.items():
+            if ser == serial:
+                self.opt_adb.set(lbl)
                 return
 
-            hwnd = self.emulator_win._hWnd
-            title = self.emulator_win.title
-            self.game_vp = get_game_viewport(hwnd, title)
+    def _on_target_selected(self, choice: str) -> None:
+        if self.is_running:
+            return
+        win_info, matched_serial = self._target_label_to_pair.get(choice, (None, None))
+        self._apply_window_selection(win_info)
 
-            serial = self.adb.auto_connect(emulator_hint=title)
-            if serial and self.adb.screen_size and self.adb.screen_size[0] > 0:
-                sw, sh = self.adb.screen_size
-                vw, vh = self.game_vp[2], self.game_vp[3]
-                if (vw < vh and sw > sh) or (vw > vh and sw < sh):
-                    sw, sh = sh, sw
-                    self.adb.screen_size = (sw, sh)
+        if win_info is None and matched_serial is None:
+            self._update_device_card_summary()
+            return
 
-                details = f"{serial} · {sw}x{sh} · VP {vw}x{vh}"
-                self.after(0, lambda t=title, d=details: self._set_device_status("#10b981", t, d))
-                self.log(f"Đã kết nối: {title} ({serial})")
-            elif serial:
-                self.after(0, lambda t=title: self._set_device_status("#f59e0b", f"{t} (Cần bật ADB)", "Bật Cầu gỡ lỗi Android (ADB) trong Cài đặt"))
-                self.log("Cửa sổ sẵn sàng nhưng ADB chưa bật.")
-            else:
-                self.after(0, lambda t=title: self._set_device_status("#f59e0b", f"{t} (Đang dò cổng)", "Đang thử kết nối ADB..."))
+        target_name = win_info["title"] if win_info is not None else "Chế độ chạy ngầm ADB"
+        self.log(f"Đã chọn giả lập: {target_name}")
+
+        if matched_serial:
+            self._sync_adb_dropdown_selection(matched_serial)
+            if matched_serial != self.adb.active_serial:
+                self._connect_serial_async(matched_serial)
+                return
+        elif len(self.detected_adb_devices) > 1:
+            # Không tự ghép được -> tự mở dòng Cổng ADB để người dùng chọn tay
+            self._set_adb_override_visible(True)
+            self.log("[Gợi ý] Chưa tự ghép được cổng ADB — vui lòng chọn ở mục Cổng ADB bên dưới.")
+
+        self._update_device_card_summary()
+
+    def _on_adb_selected(self, choice: str) -> None:
+        if self.is_running:
+            return
+        serial = self._adb_label_to_serial.get(choice)
+        if not serial:
+            return
+        self._connect_serial_async(serial, reason="chọn tay")
+
+    def refresh_connection(self) -> None:
+        """Quét toàn bộ cửa sổ giả lập và các cổng ADB đang mở trên luồng ngầm."""
+        def _worker():
+            self.log("Đang quét danh sách giả lập và cổng ADB...")
+            windows = find_all_emulator_windows(include_minimized=True)
+            devices = self.adb.scan_all_devices()
+
+            def _apply_scan_results():
+                prev_hwnd = self.selected_hwnd
+                prev_serial = self.adb.active_serial
+
+                self.detected_windows = windows
+                self.detected_adb_devices = devices
+
+                target_labels = self._build_target_options(windows, devices)
+                self.opt_target.configure(values=target_labels)
+
+                adb_labels = self._build_adb_options(devices)
+                self.opt_adb.configure(values=adb_labels)
+
+                # Chọn lại mục trước đó nếu còn tồn tại, ngược lại chọn giả lập đầu tiên
+                chosen_label = target_labels[0]
+                chosen_win_info: Optional[Dict[str, Any]] = None
+                chosen_serial: Optional[str] = None
+                matched_prev = False
+
+                if prev_hwnd is not None:
+                    for lbl, (w_info, m_ser) in self._target_label_to_pair.items():
+                        if w_info is not None and w_info["hwnd"] == prev_hwnd:
+                            chosen_label = lbl
+                            chosen_win_info = w_info
+                            chosen_serial = m_ser
+                            matched_prev = True
+                            break
+
+                if not matched_prev and prev_serial:
+                    for lbl, (w_info, m_ser) in self._target_label_to_pair.items():
+                        if m_ser == prev_serial:
+                            chosen_label = lbl
+                            chosen_win_info = w_info
+                            chosen_serial = m_ser
+                            matched_prev = True
+                            break
+
+                if not matched_prev:
+                    chosen_win_info, chosen_serial = self._target_label_to_pair.get(chosen_label, (None, None))
+
+                self.opt_target.set(chosen_label)
+                self._apply_window_selection(chosen_win_info)
+
+                # Giữ serial đang chọn tay nếu còn online và không bị thay thế khi mới quét lần đầu
+                available_serials = {d["serial"] for d in devices}
+                if prev_serial and prev_serial in available_serials and (chosen_serial is None or self._show_adb_override):
+                    chosen_serial = prev_serial
+                elif not chosen_serial and devices:
+                    chosen_serial = devices[0]["serial"]
+
+                if chosen_serial:
+                    self._sync_adb_dropdown_selection(chosen_serial)
+                    self._connect_serial_async(chosen_serial)
+                else:
+                    self._sync_adb_dropdown_selection(None)
+                    self.adb.active_serial = None
+                    self.adb.screen_size = None
+                    self._update_device_card_summary()
+                    self.log("[Cảnh báo] Chưa thấy cổng ADB nào mở. Hãy bật ADB trong cài đặt giả lập.")
+
+                # Nếu cửa sổ không tự ghép được ADB khi có nhiều thiết bị -> mở sẵn dòng chọn tay
+                if chosen_win_info is not None and match_window_to_adb_serial(chosen_win_info, devices) is None and len(devices) > 1:
+                    self._set_adb_override_visible(True)
+
+                if len(windows) > 1 or len(devices) > 1:
+                    self.log(
+                        f"Phát hiện {len(windows)} cửa sổ & {len(devices)} thiết bị ADB. "
+                        "Chọn giả lập ở mục 'Giả lập' (nếu ghép nhầm bấm nút 'ADB' để chỉnh tay)."
+                    )
+
+            self.after(0, _apply_scan_results)
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -680,16 +1173,22 @@ class AutoApp(ctk.CTk):
         self.lbl_details.configure(text=details)
 
     def test_single_click(self) -> None:
-        if not self.adb.active_serial or not self.game_vp or not self.adb.screen_size:
-            self.log("[Lỗi] Chưa kết nối được ADB hoặc chưa tìm thấy khung game để test.")
+        if not self.adb.active_serial or not self.adb.screen_size:
+            self.log("[Lỗi] Chưa kết nối được ADB để test click.")
             return
+
+        vp = self.get_current_viewport()
+        screen_sz = self.adb.screen_size
 
         def _worker():
             self.log("Chuẩn bị test click ngầm vào tâm màn hình sau 1s...")
             time.sleep(1)
-            cx = self.game_vp[0] + self.game_vp[2] // 2
-            cy = self.game_vp[1] + self.game_vp[3] // 2
-            ax, ay = screen_to_android(cx, cy, self.game_vp, self.adb.screen_size)
+            if vp:
+                cx = vp[0] + vp[2] // 2
+                cy = vp[1] + vp[3] // 2
+                ax, ay = screen_to_android(cx, cy, vp, screen_sz)
+            else:
+                ax, ay = screen_sz[0] // 2, screen_sz[1] // 2
             ok = self.adb.tap(ax, ay)
             if ok:
                 self.log(f"[OK] Đã chạm ngầm tại Android ({ax}, {ay}) — không chiếm chuột.")
@@ -700,52 +1199,64 @@ class AutoApp(ctk.CTk):
         threading.Thread(target=_worker, daemon=True).start()
 
     def get_current_viewport(self) -> Optional[Tuple[int, int, int, int]]:
-        if not self.emulator_win:
-            self.emulator_win = find_emulator_window()
-        if self.emulator_win:
-            self.game_vp = get_game_viewport(self.emulator_win._hWnd, self.emulator_win.title)
-            return self.game_vp
-        return None
+        """Lấy viewport theo đúng cửa sổ giả lập đã chọn (không tự nhảy sang giả lập khác)."""
+        if self.selected_hwnd is None:
+            return None
+        fallback_title = self.selected_win_info.get("title", "") if self.selected_win_info else ""
+        vp = get_viewport_by_hwnd(self.selected_hwnd, fallback_title)
+        if vp is not None:
+            self.game_vp = vp
+        return vp
 
     def _set_controls_state(self, state: str) -> None:
-        for btn in (
+        for widget in (
             self.btn_rescan,
+            self.opt_target,
+            self.btn_adb_override,
+            self.opt_adb,
+            self.opt_hotkey,
             self.btn_mode_rally,
             self.btn_mode_fishing,
             self.btn_mode_adventure,
-            self.btn_rally_map,
-            self.btn_rally_dune,
             self.btn_cap_mss,
             self.btn_cap_adb,
             self.btn_fish_mouse,
             self.btn_fish_adb,
+            self.opt_adv_strategy,
+            self.opt_adv_torch,
         ):
-            btn.configure(state=state)
+            widget.configure(state=state)
 
     def start_auto(self) -> None:
         if self.is_running:
             return
         if not self.adb.active_serial:
-            self.log("[Lỗi] Chưa kết nối được ADB. Bấm 'Quét lại' để thử.")
+            self.log("[Lỗi] Chưa kết nối được ADB. Bấm 'Quét lại' hoặc chọn Cổng ADB để thử.")
             return
+
+        mode = self.selected_mode
+        needs_visible_window = (mode == "fishing") or (mode in ("rally", "adventure") and self.capture_mode == "mss")
+        if needs_visible_window and self.selected_hwnd is None:
+            self.log("[Lỗi] Chế độ MSS / Câu Cá cần chọn một Cửa sổ giả lập (hoặc chuyển Đọc ảnh sang 'Chạy ngầm (ADB)').")
+            return
+        if needs_visible_window and self.get_current_viewport() is None:
+            self.log("[Cảnh báo] Cửa sổ giả lập đang chọn bị thu nhỏ hoặc không tìm thấy — hãy mở hiển thị lên để MSS đọc ảnh.")
 
         self.is_running = True
         self.stop_event.clear()
         self._set_controls_state("disabled")
         self.btn_toggle.configure(
-            text="ĐANG CHẠY — DỪNG (F8)",
+            text=self._toggle_btn_label(True),
             fg_color="#dc2626",
             hover_color="#b91c1c",
         )
 
-        mode = self.selected_mode
-        rally_desc = "Sa Hải Dune" if self.rally_mode == "dune" else "Map Thường"
         mode_names = {
-            "rally": f"Auto Rally ({rally_desc})",
+            "rally": "Auto Rally (Chat Liên Minh)",
             "fishing": "Auto Câu Cá",
             "adventure": "Auto Phiêu Lưu",
         }
-        self.log(f"Bắt đầu: {mode_names.get(mode, mode)}")
+        self.log(f"Bắt đầu: {mode_names.get(mode, mode)} · ADB: {self.adb.active_serial}")
 
         def _runner():
             try:
@@ -773,6 +1284,8 @@ class AutoApp(ctk.CTk):
                         self.stop_event,
                         self.log,
                         capture_mode=self.capture_mode,
+                        strategy=self.adventure_strategy,
+                        torch_bonus_override=self.adventure_torch_override,
                     )
             except Exception as e:
                 self.log(f"[Lỗi tiến trình] {e}")
@@ -792,7 +1305,7 @@ class AutoApp(ctk.CTk):
         self.is_running = False
         self._set_controls_state("normal")
         self.btn_toggle.configure(
-            text="BẮT ĐẦU (F8)",
+            text=self._toggle_btn_label(False),
             fg_color="#059669",
             hover_color="#047857",
         )
@@ -800,15 +1313,9 @@ class AutoApp(ctk.CTk):
 
     def on_closing(self) -> None:
         self.stop_event.set()
-        try:
-            import keyboard
-            keyboard.remove_all_hotkeys()
-        except Exception:
-            pass
-        try:
-            self.adb.run_cmd(["kill-server"], timeout=1.0)
-        except Exception:
-            pass
+        self._clear_global_hotkey()
+        # Không gọi 'adb kill-server' khi đóng app vì các cửa sổ COC AutoMaster khác
+        # đang dùng chung tiến trình ADB server trên Windows.
         self.destroy()
 
 

@@ -41,16 +41,29 @@ Tool đồng bộ thao tác theo thời gian thực dựa trên khung hình gi�
 ## 3. Các Chế Độ Hoạt Động
 
 ### Auto Rally
-- **Map Thường (Gold Rush):** Mở sẵn bản đồ Sa Hải Mê Thành. Tự thu nhỏ toàn cảnh (`🔍-`), canh bắt Rally và nhận thưởng.
-- **Sa Hải Dune (Chat):** Mở sẵn Mapview hoặc khung Chat. Tự canh tab **Liên Minh**, lọc thẻ Rally (tím / hồng san hô / vàng `Cồn Cát`), chống trôi tin mỗi `8s`, xử lý popup & nhận quà.
+- **Gold Rush & Sa Hải Dune (Qua Chat Liên Minh):** Mở sẵn Mapview hoặc khung Chat. Tự động mở Chat, chuyển đúng tab **Liên Minh**, lọc thẻ Rally (tím / hồng san hô / vàng / xanh lam), chống trôi tin mỗi `8s`, xử lý cả bảng đơn lẫn bảng nhiều Rally (Type A), nhận thưởng và quay lại Chat camp tiếp.
 
 ### Auto Câu Cá
 - Mở sẵn hồ câu cá. Tự quăng cần, chờ cá cắn, kéo rãnh vàng và đóng thẻ nhận thưởng.
 - **Chiếm chuột:** Phản xạ `0.02s`, tỉ lệ Hoàn Hảo cao nhất (tạm chiếm chuột lúc giật cá).
 - **Click ảo:** Chạy ngầm qua ADB, không chiếm chuột (trễ ~300ms).
 
-### Auto Phiêu Lưu
-- Mở sẵn sảnh hoặc trong Mê Cung Cổ Vật. Tự bấm Tiến Lên, Chiến Đấu, nhận cổ vật, kết toán và chống kẹt đuốc.
+### Auto Phiêu Lưu (Thông Minh — Hỗ trợ Tiếng Việt & Tiếng Anh)
+- **Chuẩn bị & Setup:**
+  1. Vào sẵn **Sảnh Phiêu Lưu** (`Bắt Đầu Phiêu Lưu!` / `Start Adventure!`) và chọn trước hệ số nhân (`1x`, `10x`, `50x`...). *(Khuyên đi cùng 1–3 đồng đội online để lấy buff `+5% / +8% / +10%` tỉ lệ thắng; biểu tượng cánh tay `Lv.1..3` ở góc dưới bên phải là cấp đồng đội online, không phải cấp Đuốc).*
+  2. Trên `COC_AutoMaster.exe`, chọn tab **Phiêu Lưu** $\rightarrow$ chọn **Chiến lược**, **Nâng đuốc**, và **Đọc ảnh** (`MSS` hoặc `Chạy ngầm ADB`) $\rightarrow$ bấm **▶ BẮT ĐẦU (`F8`)**.
+- **Cách chọn Chiến lược gặp Boss Zobo:**
+  - **`Tối ưu Bạc (EV)` *(Mặc định — khuyên dùng cày quà cá nhân)*:** Khi gặp Zobo, tool tự đọc Chặng, `Tỷ lệ thắng` (gồm cả `%` đồng đội), tự mở **Ba lô** đếm số món (hỗ trợ cả túi lớn tới 4+ hàng) và tính tổng Xu Bạc, sau đó so sánh:
+    - **Lãi kỳ vọng (`Expected Gain`):** $\text{Total\_Gain}(\text{Effective Stage}) \times \text{Multiplier} \times p_{\text{thắng}}$
+    - **Rủi ro mất đồ (`Expected Loss`):** $\text{Tổng\_Bạc\_Balo} \times \frac{\max(1, \lfloor 0.30 \times N \rfloor)}{N} \times (1 - p_{\text{thắng}})$
+    - Nếu **Lãi > Rủi ro** $\rightarrow$ bấm **Chiến Đấu**; ngược lại $\rightarrow$ bấm **Rút Lui** để bảo toàn 100% cổ vật và được hoàn 1 chặng đuốc.
+  - **`EV + Bảo vệ S` *(Dành cho team đua top Xu Vàng)*:** Nếu trong Ba lô đã có cổ vật **hạng `S`** $\rightarrow$ **Rút Lui** ngay; chưa có `S` $\rightarrow$ đánh/rút theo công thức EV Xu Bạc ở trên.
+  - **`Bảo vệ Grade S`:** Chỉ cần phát hiện hạng **`S`** trong Ba lô là **Rút Lui**; chưa có `S` $\rightarrow$ tiếp tục **Chiến Đấu**.
+  - **`Luôn Đánh`:** Không kiểm tra Ba lô, gặp Zobo là **Chiến Đấu** 100%.
+- **Tùy chọn Nâng đuốc (Chọn tay theo mốc Xu Bạc cá nhân):**
+  - Biểu tượng `Lv.1..Lv.3` trên màn hình là **đồng đội online**, vì vậy bạn chọn đúng cấp Nâng đuốc hiện tại của mình: **`Lv.1 (+0)`** (mặc định), **`Lv.2 (+2 · 900k Bạc)`**, **`Lv.3 (+4 · 1.9M Bạc)`**, **`Lv.4 (+6 · 5M Bạc)`**, hoặc **`Lv.5 (+8 · 14M Bạc)`** để cộng vào `Effective Stage` (tối đa mốc 28).
+- **An toàn & Chống kẹt:**
+  - Nếu đang giữ Buff `Golden Touch` / `Rule of Threes` hoặc gặp lỗi đọc màn hình (Fail-safe), tool ưu tiên **Chiến Đấu** để không mất Buff hay rút lui nhầm; chạm đóng popup bảo vật ở góc an toàn tránh nút `X` thoát trận, và tự đóng sạch nút **Ba lô** nếu người chơi mở sẵn khi đang đi ải.
 
 ---
 

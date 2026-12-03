@@ -144,6 +144,528 @@ class TestCodeQuality(unittest.TestCase):
         except Exception as e:
             self.fail(f"Pipeline quét Rally bị ném ngoại lệ khi chạy thử: {e}")
 
+    def test_multi_instance_window_to_adb_pairing(self):
+        """Kiểm tra ghép cặp thông minh cửa sổ giả lập <-> ADB serial cho đa giả lập."""
+        from core.viewport import match_window_to_adb_serial
+
+        # 1. BlueStacks 5 đa tài khoản theo display_name
+        bs_devices = [
+            {"serial": "127.0.0.1:5555", "name": "BlueStacks - AccChinh", "display_name": "AccChinh"},
+            {"serial": "127.0.0.1:5565", "name": "BlueStacks - AccPhu", "display_name": "AccPhu"},
+        ]
+        self.assertEqual(
+            match_window_to_adb_serial({"title": "AccPhu", "proc_name": "hd-player.exe"}, bs_devices),
+            "127.0.0.1:5565",
+        )
+        self.assertEqual(
+            match_window_to_adb_serial({"title": "AccChinh", "proc_name": "hd-player.exe"}, bs_devices),
+            "127.0.0.1:5555",
+        )
+
+        # 2. LDPlayer đa tài khoản theo chỉ số cửa sổ
+        ld_devices = [
+            {"serial": "emulator-5554", "name": "LDPlayer", "display_name": "LDPlayer"},
+            {"serial": "emulator-5556", "name": "LDPlayer-1", "display_name": "LDPlayer-1"},
+        ]
+        self.assertEqual(
+            match_window_to_adb_serial({"title": "LDPlayer", "proc_name": "dnplayer.exe"}, ld_devices),
+            "emulator-5554",
+        )
+        self.assertEqual(
+            match_window_to_adb_serial({"title": "LDPlayer-1", "proc_name": "dnplayer.exe"}, ld_devices),
+            "emulator-5556",
+        )
+
+        # 3. MuMu Player 12 đa tài khoản
+        mm_devices = [
+            {"serial": "127.0.0.1:16384", "name": "MuMu Player 12", "display_name": ""},
+            {"serial": "127.0.0.1:16416", "name": "MuMu Player 12 #2", "display_name": ""},
+        ]
+        self.assertEqual(
+            match_window_to_adb_serial({"title": "MuMu Player 12", "proc_name": "nemuplayer.exe"}, mm_devices),
+            "127.0.0.1:16384",
+        )
+        self.assertEqual(
+            match_window_to_adb_serial({"title": "MuMu Player 12-1", "proc_name": "nemuplayer.exe"}, mm_devices),
+            "127.0.0.1:16416",
+        )
+
+    def test_adb_manager_connect_device_and_describe(self):
+        """Kiểm tra ADBManager.connect_device chọn đúng serial chỉ định và lấy độ phân giải."""
+        from core.adb_manager import ADBManager
+
+        mgr = ADBManager(adb_path="adb")
+        fake_outputs = {
+            ("devices",): (0, "List of devices attached\nemulator-5554\tdevice\n127.0.0.1:5565\tdevice"),
+            ("-s", "127.0.0.1:5565", "shell", "wm", "size"): (0, "Physical size: 900x1600"),
+        }
+        mgr.run_cmd = lambda args, timeout=5.0: fake_outputs.get(tuple(args), (1, "not found"))
+
+        ok = mgr.connect_device("127.0.0.1:5565")
+        self.assertTrue(ok)
+        self.assertEqual(mgr.active_serial, "127.0.0.1:5565")
+        self.assertEqual(mgr.screen_size, (900, 1600))
+
+        self.assertFalse(mgr.connect_device("127.0.0.1:9999"))
+
+    def test_adventure_pet_reward_confirm_detection(self):
+        """Kiểm tra nhận diện màn hình nhận quà Pet ('Xác Nhận') và không nhầm với các màn khác."""
+        import cv2
+        from modules import adventure
+
+        h, w = 1004, 628
+
+        # 1. Màn nhận thưởng Pet có nút xanh rộng ngang ở đáy (0.09..0.91, 0.865..0.930) kèm chữ trắng
+        pet_img = np.zeros((h, w, 3), dtype=np.uint8)
+        pet_img[868:934, 57:570] = (45, 207, 130)  # BGR tương ứng HSV ~ (46, 199, 207)
+        cv2.putText(pet_img, "Xac Nhan", (245, 910), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
+        state, score, center = adventure.classify_screen_flex(pet_img)
+        self.assertEqual(state, "REWARD_CONFIRM")
+        self.assertIsNotNone(center)
+        self.assertTrue(290 <= center[0] <= 340)
+        self.assertTrue(880 <= center[1] <= 920)
+
+        # 2. Màn mở nhộng có cặp nút xanh trái + vàng phải -> phải nhận REWARD_EGG, không nhầm REWARD_CONFIRM
+        egg_img = np.zeros((h, w, 3), dtype=np.uint8)
+        egg_img[840:910, 40:280] = (50, 210, 80)   # Nút xanh bên trái
+        egg_img[840:910, 340:580] = (30, 200, 235) # Nút vàng bên phải
+        state_egg, _, _ = adventure.classify_screen_flex(egg_img)
+        self.assertEqual(state_egg, "REWARD_EGG")
+
+        # 3. Nút cyan vuông ở đáy (Tiến Lên trong mê cung) -> không được nhận nhầm REWARD_CONFIRM
+        dungeon_img = np.zeros((h, w, 3), dtype=np.uint8)
+        dungeon_img[790:890, 250:370] = (230, 210, 40)  # Cyan BGR
+        state_dng, _, _ = adventure.classify_screen_flex(dungeon_img)
+        self.assertEqual(state_dng, "IN_DUNGEON")
+
+    def test_adventure_config_and_assets_integrity(self):
+        """Kiểm tra bảng Total Gain (Stage 2..28), chiến lược và toàn bộ template Phiêu Lưu mới."""
+        gain_tbl = getattr(config, "PHIEULUU_TOTAL_GAIN_BY_STAGE", {})
+        for st in range(2, 29):
+            self.assertIn(st, gain_tbl, f"Thiếu mốc stage {st} trong PHIEULUU_TOTAL_GAIN_BY_STAGE")
+            self.assertGreater(gain_tbl[st], 0.0)
+
+        tpls = assets.get_phieuluu_templates()
+        for key in (
+            "bat_dau", "bat_dau_en", "lobby_mole_icon",
+            "tien_len", "chien_dau", "chien_dau_en",
+            "monster_swords_icon", "monster_flee_icon", "rut_lui_en",
+            "chap_nhan", "chap_nhan_en", "cham_tiep_tuc", "cham_tiep_tuc_en",
+            "bag_icon", "torch_lv_icon",
+        ):
+            self.assertIn(key, tpls, f"Thiếu template Phiêu Lưu '{key}'")
+            self.assertGreater(tpls[key].size, 0)
+
+        digits = assets.get_phieuluu_digit_templates()
+        for ch in ("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "%"):
+            self.assertIn(ch, digits, f"Thiếu template chữ số '{ch}'")
+            self.assertEqual(digits[ch].shape, (24, 16))
+
+        s_tpl = assets.get_phieuluu_grade_s_template()
+        self.assertIsNotNone(s_tpl)
+        self.assertEqual(s_tpl.shape, (20, 16))
+
+    def test_adventure_ev_decision_logic(self):
+        """Kiểm tra thuật toán EV, bảo vệ Grade S, giữ Buff và Fail-safe."""
+        from modules import adventure
+
+        # 1. Case Ảnh 5: Chặng 9, 1x, Balo 7 món = 10,087 bạc, Thắng 53% -> FIGHT
+        bag_p5 = adventure.BackpackSummary(item_count=7, total_silver=10087.0, has_s_grade=False)
+        res_p5 = adventure.decide_zobo_action("silver_ev", stage=9, torch_bonus=0, multiplier=1, win_prob=0.53, backpack=bag_p5)
+        self.assertEqual(res_p5.action, "FIGHT")
+        self.assertGreater(res_p5.ev_diff, 0.0)
+        self.assertAlmostEqual(res_p5.loss_ratio, 2.0 / 7.0, places=4)
+
+        # 2. Gặp Pharaoh (28% thắng) ở cùng Chặng 9 & Balo 10,087 -> FLEE
+        res_pharaoh = adventure.decide_zobo_action("silver_ev", stage=9, torch_bonus=0, multiplier=1, win_prob=0.28, backpack=bag_p5)
+        self.assertEqual(res_pharaoh.action, "FLEE")
+        self.assertLess(res_pharaoh.ev_diff, 0.0)
+
+        # 3. Multiplier 50x + Torch +4 (Stage 15 -> Eff 19) + 5 món (loss_ratio = 1/5 = 0.20)
+        bag_50x = adventure.BackpackSummary(item_count=5, total_silver=120000.0, has_s_grade=False)
+        res_50x = adventure.decide_zobo_action("silver_ev", stage=15, torch_bonus=4, multiplier=50, win_prob=0.50, backpack=bag_50x)
+        self.assertEqual(res_50x.effective_stage, 19)
+        self.assertAlmostEqual(res_50x.loss_ratio, 0.20, places=4)
+        self.assertEqual(res_50x.action, "FIGHT")
+
+        # 4. Túi 1 món -> loss_ratio = 1.0
+        bag_1 = adventure.BackpackSummary(item_count=1, total_silver=5000.0, has_s_grade=False)
+        res_1 = adventure.decide_zobo_action("silver_ev", stage=2, torch_bonus=0, multiplier=1, win_prob=0.30, backpack=bag_1)
+        self.assertAlmostEqual(res_1.loss_ratio, 1.0, places=4)
+        self.assertEqual(res_1.action, "FLEE")
+
+        # 5. Có Grade S trong chế độ smart_hybrid -> Rút lui; chế độ silver_ev -> Vẫn theo EV
+        bag_s = adventure.BackpackSummary(item_count=2, total_silver=1000.0, has_s_grade=True)
+        self.assertEqual(
+            adventure.decide_zobo_action("smart_hybrid", stage=10, torch_bonus=0, multiplier=1, win_prob=0.90, backpack=bag_s).action,
+            "FLEE",
+        )
+        self.assertEqual(
+            adventure.decide_zobo_action("silver_ev", stage=10, torch_bonus=0, multiplier=1, win_prob=0.90, backpack=bag_s).action,
+            "FIGHT",
+        )
+
+        # 6. Có Buff Golden Touch / Rule of Threes -> Luôn Đánh
+        self.assertEqual(
+            adventure.decide_zobo_action("smart_hybrid", stage=9, torch_bonus=0, multiplier=1, win_prob=0.25, backpack=bag_p5, active_buff="golden_touch").action,
+            "FIGHT",
+        )
+
+        # 7. Fail-safe khi lỗi đọc win_prob hoặc backpack -> FIGHT
+        self.assertEqual(
+            adventure.decide_zobo_action("silver_ev", stage=9, torch_bonus=0, multiplier=1, win_prob=None, backpack=bag_p5).action,
+            "FIGHT",
+        )
+        self.assertEqual(
+            adventure.decide_zobo_action("silver_ev", stage=9, torch_bonus=0, multiplier=1, win_prob=0.50, backpack=None).action,
+            "FIGHT",
+        )
+
+    def test_adventure_english_screens_and_parsers_mock(self):
+        """Kiểm tra nhận diện sảnh Tiếng Anh, Monster icon, parser tỉ lệ thắng và lưới Balo giả lập."""
+        import cv2
+        from modules import adventure
+
+        tpls = assets.get_phieuluu_templates()
+        digits = assets.get_phieuluu_digit_templates()
+        s_tpl = assets.get_phieuluu_grade_s_template()
+
+        # 1. Mock sảnh Tiếng Anh (405x720)
+        lobby_img = np.zeros((720, 405, 3), dtype=np.uint8)
+        bat_en = tpls["bat_dau_en"]
+        bh, bw = bat_en.shape[:2]
+        lobby_img[580:580 + bh, 140:140 + bw] = bat_en
+        st_lob, _, _ = adventure.classify_screen_flex(lobby_img)
+        self.assertEqual(st_lob, "LOBBY")
+
+        # 2. Mock màn Monster bằng Universal Swords icon + pill '45% + 8%'
+        vh, vw = 973, 550
+        mon_img = np.full((vh, vw, 3), 120, dtype=np.uint8)
+        sw_tpl = cv2.resize(tpls["monster_swords_icon"], (114, 84))
+        mon_img[650:734, 323:437] = sw_tpl
+        # Tạo pill tối màu ở đáy nút Fight (0.52..0.955, 0.835..0.900)
+        px1, py1 = int(vw * 0.525), int(vh * 0.855)
+        px2, py2 = int(vw * 0.950), int(vh * 0.892)
+        mon_img[py1:py2, px1:px2] = (35, 45, 40)
+        # Vẽ '45%8%' bằng chữ số chuẩn ở nửa phải pill
+        cur_x = px1 + int((px2 - px1) * 0.45)
+        gy = py1 + 10
+        for ch in ("4", "5", "%", "8", "%"):
+            g_resized = cv2.resize(digits[ch], (11, 15))
+            # Chuyển chữ xám sáng thành BGR vàng sáng
+            for yy in range(15):
+                for xx in range(11):
+                    if g_resized[yy, xx] > 140:
+                        mon_img[gy + yy, cur_x + xx] = (60, 235, 250)
+            cur_x += 14 if ch != "%" else 24
+
+        st_mon, _, _ = adventure.classify_screen_flex(mon_img)
+        self.assertEqual(st_mon, "MONSTER")
+        win_prob = adventure.parse_zobo_winrate(mon_img)
+        self.assertIsNotNone(win_prob)
+        self.assertAlmostEqual(win_prob, 0.53, places=2)
+
+        # 3. Mock Balo chứa 2 thẻ: R0C0 (Purple, không S, 1712) và R0C1 (Red, có S, 8830)
+        bag_img = np.full((vh, vw, 3), 40, dtype=np.uint8)
+        card_specs = [
+            (0, (190, 50, 170), False, "1712"),  # Purple BGR (H ~ 142)
+            (1, (40, 45, 220), True, "8830"),    # Red BGR (H ~ 0) + Grade S
+        ]
+        card_y_rels = getattr(config, "PHIEULUU_BAG_CARD_Y_RELS")
+        card_x_rels = getattr(config, "PHIEULUU_BAG_CARD_X_RELS")
+        pill_y_rels = getattr(config, "PHIEULUU_BAG_ROW_Y_RELS")
+        pill_x_rels = getattr(config, "PHIEULUU_BAG_COL_X_RELS")
+
+        for col, bgr_color, has_s, val_str in card_specs:
+            cx1, cy1 = int(vw * card_x_rels[col][0]), int(vh * card_y_rels[0][0])
+            cx2, cy2 = int(vw * card_x_rels[col][1]), int(vh * card_y_rels[0][1])
+            bag_img[cy1:cy2, cx1:cx2] = bgr_color
+            if has_s:
+                s_scaled = cv2.resize(s_tpl, (14, 18), interpolation=cv2.INTER_NEAREST)
+                badge_y, badge_x = cy1 + 4, cx1 + 4
+                bag_img[badge_y:badge_y + 18, badge_x:badge_x + 14] = (20, 20, 20)
+                for yy in range(18):
+                    for xx in range(14):
+                        if s_scaled[yy, xx] > 128:
+                            bag_img[badge_y + yy, badge_x + xx] = (95, 30, 240)  # H ~ 169 crimson-pink
+
+            rx1, ry1 = int(vw * pill_x_rels[col][0]), int(vh * pill_y_rels[0][0])
+            rx2, ry2 = int(vw * pill_x_rels[col][1]), int(vh * pill_y_rels[0][1])
+            bag_img[ry1:ry2, rx1:rx2] = (15, 15, 15)
+            dx = rx1 + 22
+            dy = ry1 + 10
+            for ch in val_str:
+                g_d = cv2.resize(digits[ch], (6, 9))
+                for yy in range(9):
+                    for xx in range(6):
+                        if g_d[yy, xx] > 120:
+                            v = int(g_d[yy, xx])
+                            bag_img[dy + yy, dx + xx] = (v, v, v)
+                dx += 8
+
+        slots = adventure.parse_backpack_frame(bag_img, multiplier=1)
+        self.assertEqual(len(slots), 2)
+        self.assertEqual(slots[0].rarity, "purple")
+        self.assertFalse(slots[0].is_grade_s)
+        self.assertEqual(int(slots[0].value), 1712)
+        self.assertEqual(slots[1].rarity, "red")
+        self.assertTrue(slots[1].is_grade_s)
+        self.assertEqual(int(slots[1].value), 8830)
+
+        # 4. Mock Balo giãn 3 hàng (11 món: 4 + 4 + 3) + 1 nhiễu nền phía trên để chắc chắn không cắt mất hàng trên
+        bag3_img = np.full((vh, vw, 3), 40, dtype=np.uint8)
+        items_11 = [
+            "2522", "2500", "2304", "1755",
+            "1459", "1337", "1285", "565",
+            "348", "215", "192",
+        ]
+        # Hàng 1..3 trong 4 hàng neo đáy
+        for idx, val_str in enumerate(items_11):
+            r_grid = 1 + (idx // 4)
+            col = idx % 4
+            cx1, cy1 = int(vw * card_x_rels[col][0]), int(vh * card_y_rels[r_grid][0])
+            cx2, cy2 = int(vw * card_x_rels[col][1]), int(vh * card_y_rels[r_grid][1])
+            bag3_img[cy1:cy2, cx1:cx2] = (190, 50, 170)
+            rx1, ry1 = int(vw * pill_x_rels[col][0]), int(vh * pill_y_rels[r_grid][0])
+            rx2, ry2 = int(vw * pill_x_rels[col][1]), int(vh * pill_y_rels[r_grid][1])
+            bag3_img[ry1:ry2, rx1:rx2] = (15, 15, 15)
+            dx = rx1 + 22
+            dy = ry1 + 10
+            for ch in val_str:
+                g_d = cv2.resize(digits[ch], (6, 9))
+                for yy in range(9):
+                    for xx in range(6):
+                        if g_d[yy, xx] > 120:
+                            v = int(g_d[yy, xx])
+                            bag3_img[dy + yy, dx + xx] = (v, v, v)
+                dx += 8
+
+        slots3 = adventure.parse_backpack_frame(bag3_img, multiplier=1)
+        self.assertEqual([int(s.value) for s in slots3], [int(x) for x in items_11])
+        self.assertEqual(sorted(set(s.row for s in slots3)), [0, 1, 2])
+
+    def test_adventure_stage_18_plus_and_large_clipped_backpack(self):
+        """Kiểm tra lọc bảng 18+, đọc Balo 5 hàng bị cắt đỉnh (S) ở MONSTER và ghép 21 món từ IN_DUNGEON."""
+        import cv2
+        from modules import adventure
+
+        tpls = assets.get_phieuluu_templates()
+        digits = assets.get_phieuluu_digit_templates()
+        s_tpl = assets.get_phieuluu_grade_s_template()
+        vh, vw = 973, 550
+
+        # 1. Mock tiêu đề bị '18+ Chơi quá 180' đè góc trên phải -> phải trả về None thay vì 18/180
+        hdr_18 = np.zeros((vh, vw, 3), dtype=np.uint8)
+        x_cur = int(vw * 0.705)
+        for ch in ("1", "8"):
+            g_d = cv2.resize(digits[ch], (12, 20))
+            hdr_18[18:38, x_cur:x_cur + 12] = np.stack([g_d, g_d, g_d], axis=-1)
+            x_cur += 14
+        # Vẽ dấu '+' và cụm chữ nhỏ 'Chơi quá 180' bên phải
+        hdr_18[26:29, x_cur + 2:x_cur + 10] = (240, 240, 240)
+        hdr_18[22:32, x_cur + 5:x_cur + 8] = (240, 240, 240)
+        hdr_18[24:31, x_cur + 20:x_cur + 25] = (230, 230, 230)
+        hdr_18[24:31, x_cur + 28:x_cur + 33] = (230, 230, 230)
+        self.assertIsNone(adventure.parse_stage_number(hdr_18))
+
+        # Tiêu đề '25' sạch (18+ tụt xuống dưới y >= 0.060) -> đọc đúng 25
+        hdr_25 = np.zeros((vh, vw, 3), dtype=np.uint8)
+        x_cur = int(vw * 0.735)
+        for ch in ("2", "5"):
+            g_d = cv2.resize(digits[ch], (12, 20))
+            hdr_25[18:38, x_cur:x_cur + 12] = np.stack([g_d, g_d, g_d], axis=-1)
+            x_cur += 15
+        hdr_25[60:67, int(vw * 0.80):int(vw * 0.81)] = (230, 230, 230)
+        self.assertEqual(adventure.parse_stage_number(hdr_25), 25)
+
+        # 2. Mock Balo 21 món (6 hàng) tại IN_DUNGEON (nút Ba lô ở đáy y ~ 0.867)
+        dungeon_img = np.full((vh, vw, 3), 40, dtype=np.uint8)
+        bag_tpl = tpls["bag_icon"]
+        bh_b, bw_b = bag_tpl.shape[:2]
+        by_b = int(vh * 0.867) - bh_b // 2
+        bx_b = int(vw * 0.092) - bw_b // 2
+        bag_bgr = cv2.cvtColor(bag_tpl, cv2.COLOR_GRAY2BGR) if bag_tpl.ndim == 2 else bag_tpl
+        dungeon_img[by_b:by_b + bh_b, bx_b:bx_b + bw_b] = bag_bgr
+
+        card_x_rels = getattr(config, "PHIEULUU_BAG_CARD_X_RELS")
+        pill_x_rels = getattr(config, "PHIEULUU_BAG_COL_X_RELS")
+        y_shift_dng = 0.867 - float(getattr(config, "PHIEULUU_BAG_ANCHOR_REF_Y", 0.504))
+        dng_specs = adventure._build_dynamic_bag_row_specs(y_shift_dng)
+
+        items_21 = [
+            "8120", "7650", "7110", "6890",  # 4 món đỉnh (sẽ bị che ở MONSTER)
+            "6125", "2613", "2432", "2488",  # Hàng chạm đỉnh ở MONSTER (có S ở 2488)
+            "2136", "1849", "1521", "1503",
+            "1498", "1429", "1238", "523",
+            "453", "437", "374", "310",
+            "298",
+        ]
+        # dng_specs đi từ đáy lên trên: 6 hàng cuối tương ứng row_bottom=0..5
+        for idx, val_str in enumerate(items_21):
+            logical_r = idx // 4
+            col = idx % 4
+            spec_idx = 5 - logical_r
+            (ry1, ry2), (cy1, cy2) = dng_specs[spec_idx]
+            cx1, cy1_px = int(vw * card_x_rels[col][0]), int(vh * cy1)
+            cx2, cy2_px = int(vw * card_x_rels[col][1]), int(vh * cy2)
+            dungeon_img[cy1_px:cy2_px, cx1:cx2] = (190, 50, 170)
+            if idx == 7:  # 2488 có Grade S
+                s_scaled = cv2.resize(s_tpl, (14, 18), interpolation=cv2.INTER_NEAREST)
+                by_s, bx_s = cy1_px + 4, cx1 + 4
+                for yy in range(18):
+                    for xx in range(14):
+                        if s_scaled[yy, xx] > 128:
+                            dungeon_img[by_s + yy, bx_s + xx] = (95, 30, 240)
+            rx1, ry1_px = int(vw * pill_x_rels[col][0]), int(vh * ry1)
+            rx2, ry2_px = int(vw * pill_x_rels[col][1]), int(vh * ry2)
+            dungeon_img[ry1_px:ry2_px, rx1:rx2] = (15, 15, 15)
+            dx, dy = rx1 + 22, ry1_px + 10
+            for ch in val_str:
+                g_d = cv2.resize(digits[ch], (6, 9))
+                for yy in range(9):
+                    for xx in range(6):
+                        if g_d[yy, xx] > 120:
+                            v = int(g_d[yy, xx])
+                            dungeon_img[dy + yy, dx + xx] = (v, v, v)
+                dx += 8
+
+        dng_slots, dng_clipped = adventure._parse_backpack_frame_with_meta(dungeon_img, multiplier=1)
+        self.assertFalse(dng_clipped)
+        self.assertEqual([int(s.value) for s in dng_slots], [int(x) for x in items_21])
+
+        # 3. Mock Balo tại MONSTER chỉ thấy 17 món dưới (4 món trên bị che, hàng 0 chạm đỉnh có S bị cắt nửa trên)
+        mon_img = np.full((vh, vw, 3), 40, dtype=np.uint8)
+        mon_specs = adventure._build_dynamic_bag_row_specs(0.0)
+        items_17 = items_21[4:]
+        for idx, val_str in enumerate(items_17):
+            logical_r = idx // 4
+            col = idx % 4
+            spec_idx = 4 - logical_r
+            (ry1, ry2), (cy1, cy2) = mon_specs[spec_idx]
+            cx1, cy1_px = int(vw * card_x_rels[col][0]), int(vh * cy1)
+            cx2, cy2_px = int(vw * card_x_rels[col][1]), int(vh * cy2)
+            mon_img[cy1_px:cy2_px, cx1:cx2] = (190, 50, 170)
+            if idx == 3:  # 2488 ở hàng đỉnh bị cắt nửa trên chữ S
+                s_scaled = cv2.resize(s_tpl, (14, 18), interpolation=cv2.INTER_NEAREST)
+                s_half = s_scaled[7:, :]
+                for yy in range(s_half.shape[0]):
+                    for xx in range(14):
+                        if s_half[yy, xx] > 128:
+                            mon_img[cy1_px + 2 + yy, cx1 + 6 + xx] = (95, 30, 240)
+            rx1, ry1_px = int(vw * pill_x_rels[col][0]), int(vh * ry1)
+            rx2, ry2_px = int(vw * pill_x_rels[col][1]), int(vh * ry2)
+            mon_img[ry1_px:ry2_px, rx1:rx2] = (15, 15, 15)
+            dx, dy = rx1 + 22, ry1_px + 10
+            for ch in val_str:
+                g_d = cv2.resize(digits[ch], (6, 9))
+                for yy in range(9):
+                    for xx in range(6):
+                        if g_d[yy, xx] > 120:
+                            v = int(g_d[yy, xx])
+                            mon_img[dy + yy, dx + xx] = (v, v, v)
+                dx += 8
+
+        mon_slots, mon_clipped = adventure._parse_backpack_frame_with_meta(mon_img, multiplier=1)
+        self.assertTrue(mon_clipped)
+        self.assertEqual([int(s.value) for s in mon_slots], [int(x) for x in items_17])
+        self.assertTrue(mon_slots[3].is_grade_s)
+
+        # 4. Ghép snapshot IN_DUNGEON (21 món) + MONSTER (17 món) -> đủ 21 món
+        merged, hidden_cnt = adventure.merge_clipped_backpack(dng_slots, mon_slots)
+        self.assertEqual(hidden_cnt, 4)
+        self.assertEqual([int(s.value) for s in merged], [int(x) for x in items_21])
+
+        # 5. Mock nút Chiến Đấu có viền cam đáy (y=0.872), mô tả trắng phía trên và pill '45%10%' ở y=0.832..0.850
+        wr_img = np.full((vh, vw, 3), (75, 115, 79), dtype=np.uint8)
+        # Vẽ pill tối ở y=0.830..0.850
+        py1, py2 = int(vh * 0.830), int(vh * 0.852)
+        px1, px2 = int(vw * 0.520), int(vw * 0.945)
+        wr_img[py1:py2, px1:px2] = (95, 70, 10)
+        # Vẽ viền cam sáng ở y=0.870..0.880 (bẫy cũ làm no_text_rows / gộp run)
+        wr_img[int(vh * 0.870):int(vh * 0.880), px1:px2] = (80, 195, 240)
+        cur_x = px1 + int((px2 - px1) * 0.42)
+        gy = py1 + 3
+        for ch in ("4", "5", "%", "1", "0", "%"):
+            g_resized = cv2.resize(digits[ch], (11, 15))
+            for yy in range(15):
+                for xx in range(11):
+                    if g_resized[yy, xx] > 140:
+                        wr_img[gy + yy, cur_x + xx] = (120, 230, 245)
+            cur_x += 14 if ch != "%" else 24
+        wp, winfo = adventure.parse_zobo_winrate_with_info(wr_img)
+        self.assertIsNotNone(wp, f"Winrate parser thất bại: {winfo}")
+        self.assertAlmostEqual(wp, 0.55, places=2)
+
+    def test_adventure_dungeon_open_backpack_recovery(self):
+        """Kiểm tra nhận diện IN_DUNGEON khi vòng cyan bị badge đuốc cắt đáy và đóng Ba lô đang mở."""
+        import cv2
+        import threading
+        from modules import adventure
+
+        vh, vw = 973, 550
+        # 1. Vòng tròn Tiến Lên bị cắt đáy bởi pill chi phí đuốc (tỷ lệ WxH = 140x96 -> ~0.68)
+        rng = np.random.default_rng(42)
+        dng_img = rng.integers(25, 55, size=(vh, vw, 3), dtype=np.uint8)
+        cv2.circle(dng_img, (275, 780), 70, (170, 210, 40), -1)  # BGR cyan (H~88)
+        cv2.rectangle(dng_img, (200, 820), (350, 875), (20, 20, 20), -1)  # Che nửa dưới bằng badge số
+        cv2.putText(dng_img, "367", (238, 860), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (245, 245, 245), 2)
+        st, _, _ = adventure.classify_screen_flex(dng_img)
+        self.assertEqual(st, "IN_DUNGEON")
+
+        # 2. Giả lập 1 thẻ ở hàng đáy của màn IN_DUNGEON khi người chơi mở Ba lô sẵn
+        digits = assets.get_phieuluu_digit_templates()
+        y_shift = float(getattr(config, "PHIEULUU_BAG_DUNGEON_BTN_REL_Y", 0.867)) - float(
+            getattr(config, "PHIEULUU_BAG_ANCHOR_REF_Y", 0.504)
+        )
+        # Vẽ bag_icon ở đáy trái để anchor IN_DUNGEON nhận diện chuẩn
+        bag_tpl = assets.get_phieuluu_templates()["bag_icon"]
+        bh_i, bw_i = bag_tpl.shape[:2]
+        by_i = int(vh * 0.867) - bh_i // 2
+        bx_i = int(vw * 0.095) - bw_i // 2
+        dng_img[by_i:by_i + bh_i, bx_i:bx_i + bw_i] = bag_tpl
+
+        card_y_rels = getattr(config, "PHIEULUU_BAG_CARD_Y_RELS")
+        card_x_rels = getattr(config, "PHIEULUU_BAG_CARD_X_RELS")
+        pill_y_rels = getattr(config, "PHIEULUU_BAG_ROW_Y_RELS")
+        pill_x_rels = getattr(config, "PHIEULUU_BAG_COL_X_RELS")
+
+        cx1, cy1 = int(vw * card_x_rels[0][0]), int(vh * (card_y_rels[3][0] + y_shift))
+        cx2, cy2 = int(vw * card_x_rels[0][1]), int(vh * (card_y_rels[3][1] + y_shift))
+        dng_img[cy1:cy2, cx1:cx2] = (190, 50, 170)
+        rx1, ry1 = int(vw * pill_x_rels[0][0]), int(vh * (pill_y_rels[3][0] + y_shift))
+        rx2, ry2 = int(vw * pill_x_rels[0][1]), int(vh * (pill_y_rels[3][1] + y_shift))
+        dng_img[ry1:ry2, rx1:rx2] = (15, 15, 15)
+        dx, dy = rx1 + 22, ry1 + 10
+        for ch in "2248":
+            g_d = cv2.resize(digits[ch], (6, 9))
+            for yy in range(9):
+                for xx in range(6):
+                    if g_d[yy, xx] > 120:
+                        v = int(g_d[yy, xx])
+                        dng_img[dy + yy, dx + xx] = (v, v, v)
+            dx += 8
+
+        taps = []
+
+        class _FakeADB:
+            active_serial = "mock"
+            screen_size = (vw, vh)
+
+            def tap(self, ax, ay):
+                taps.append((ax, ay))
+
+        run_state = adventure.AdventureRunState()
+        summary = adventure._try_close_open_backpack(
+            _FakeADB(), (0, 0, vw, vh), dng_img, run_state, threading.Event()
+        )
+        self.assertIsNotNone(summary)
+        self.assertEqual(summary.item_count, 1)
+        self.assertEqual(int(summary.total_silver), 2248)
+        # Phải chạm vào nút Ba lô góc dưới trái (y > 0.70h), KHÔNG chạm điểm an toàn (0.15w, 0.35h)
+        self.assertEqual(len(taps), 1)
+        self.assertGreater(taps[0][1], int(vh * 0.70))
+        self.assertLess(taps[0][0], int(vw * 0.25))
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestCodeQuality)

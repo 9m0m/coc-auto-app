@@ -197,6 +197,8 @@ RALLY_CHAT_BTN_TAP_Y_RATIO: float = 0.44
 RALLY_CHAT_CARD_PURPLE_MIN_RATIO: float = 0.12
 HSV_CHAT_CARD_GOLD_LOWER = [12, 80, 100]
 HSV_CHAT_CARD_GOLD_UPPER = [34, 255, 255]
+HSV_CHAT_CARD_BLUE_LOWER = [92, 80, 90]
+HSV_CHAT_CARD_BLUE_UPPER = [119, 255, 255]
 
 # Thông số vuốt chống trôi tin nhắn trong Chat:
 # - Vuốt lên: êm và vừa phải (tránh fling nhảy cóc thẻ Rally)
@@ -276,20 +278,25 @@ PILLARBOX_BLACK_THRESHOLD: float = 12.0  # Ngưỡng độ sáng xác định d�
 PILLARBOX_MIN_MARGIN: int = 15           # Độ rộng lề tối thiểu (px) để kích hoạt loại trừ dải đen (tránh viền 1px)
 
 # F. Cấu hình thời gian chờ (Delays - Đơn vị: Giây)
-# Ngưỡng bảng danh sách nhiều Rally (Type A - hỗ trợ 9+ đến 16+ Rally tại Dune)
-# Vuốt quãng ngắn vừa phải (~0.36 chiều cao) & êm (620ms) để triệt tiêu fling, gối đầu giữa các trang và không miss thẻ
-RALLY_TYPE_A_MAX_SCROLLS: int = 9
-RALLY_TYPE_A_SWIPE_TOP_Y: float = 0.300
-RALLY_TYPE_A_SWIPE_BOTTOM_Y: float = 0.660
-RALLY_TYPE_A_SWIPE_DURATION_MS: int = 620
-RALLY_TYPE_A_END_DIFF_THRESHOLD: float = 6.0
-RALLY_TYPE_A_BTN_Y_MIN: float = 0.215
+# Ngưỡng bảng danh sách nhiều Rally (Type A - hỗ trợ 30+ Rally tại Dune)
+# Vuốt quãng ngắn (~0.34 chiều cao) & êm (780ms) để hạn chế quán tính fling mà vẫn gối đầu >1 thẻ và kéo hết 30+ Rally
+RALLY_TYPE_A_MAX_SCROLLS: int = 26
+RALLY_TYPE_A_SWIPE_TOP_Y: float = 0.330
+RALLY_TYPE_A_SWIPE_BOTTOM_Y: float = 0.670
+RALLY_TYPE_A_SWIPE_DURATION_MS: int = 780
+RALLY_TYPE_A_END_DIFF_THRESHOLD: float = 2.2
+RALLY_TYPE_A_END_ALIGNED_DIFF_THRESHOLD: float = 4.5
+RALLY_TYPE_A_BTN_Y_MIN: float = 0.200
+RALLY_TYPE_A_BTN_Y_MAX: float = 0.910
+RALLY_TYPE_A_BTN_TAP_Y_RATIO: float = 0.48
+HSV_RALLY_TYPE_A_GREEN_LOWER = [35, 85, 85]
+HSV_RALLY_TYPE_A_GREEN_UPPER = [85, 255, 255]
 RALLY_TYPE_A_LOW_HDR_MID_Y1: float = 0.115
 RALLY_TYPE_A_LOW_HDR_MID_Y2: float = 0.160
-RALLY_TYPE_A_SETTLE_DELAY: float = 0.55
-RALLY_TYPE_A_SETTLE_STEP_DELAY: float = 0.10
-RALLY_TYPE_A_SETTLE_DIFF_THRESHOLD: float = 1.5
-RALLY_TYPE_A_SETTLE_MAX_CHECKS: int = 3
+RALLY_TYPE_A_SETTLE_DELAY: float = 0.45
+RALLY_TYPE_A_SETTLE_STEP_DELAY: float = 0.12
+RALLY_TYPE_A_SETTLE_DIFF_THRESHOLD: float = 1.0
+RALLY_TYPE_A_SETTLE_MAX_CHECKS: int = 6
 RALLY_TYPE_A_CLOSE_COOLDOWN: float = 1.5
 RALLY_DUNE_REPEAT_CARD_WINDOW: float = 15.0
 
@@ -326,8 +333,8 @@ RALLY_NON_INTERACTIVE_COOLDOWN: float = 20.0
 # Thời gian chờ kiểm tra lại ô đất vừa tham gia (20s)
 RALLY_JOINED_COOLDOWN: float = 20.0
 
-# Chế độ hoạt động: False = Focus 100% Tổng Mapview (Khuyên dùng); True = Quét cả Chat
-RALLY_ENABLE_CHAT_SCAN: bool = False
+# Chế độ hoạt động: True = Quét & tham gia Rally qua Chat Liên Minh (Gold Rush & Sa Hải Dune)
+RALLY_ENABLE_CHAT_SCAN: bool = True
 
 # ==============================================================================
 # 6. CẤU HÌNH CHO AUTO PHIÊU LƯU CỔ VẬT (RELIC ADVENTURE)
@@ -341,9 +348,17 @@ PHIEULUU_START_REL_Y: float = 0.855
 PHIEULUU_ADVANCE_REL_X: float = 0.505
 PHIEULUU_ADVANCE_REL_Y: float = 0.820
 
-# Nút "Chiến Đấu" khi gặp quái vật (Hình 2 - luôn chọn chiến đấu)
+# Nút "Chiến Đấu" khi gặp quái vật (Hình 2)
 PHIEULUU_FIGHT_REL_X: float = 0.700
 PHIEULUU_FIGHT_REL_Y: float = 0.795
+
+# Nút "Rút Lui" / "Retreat" khi gặp quái vật Zobo (góc dưới bên trái)
+PHIEULUU_FLEE_REL_X: float = 0.255
+PHIEULUU_FLEE_REL_Y: float = 0.785
+
+# Nút "Ba lô" / "Backpack" để kiểm tra cổ vật trước khi quyết định
+PHIEULUU_BAG_BTN_REL_X: float = 0.095
+PHIEULUU_BAG_BTN_REL_Y: float = 0.502
 
 # Nút "Chấp Nhận" khi kết toán / thất bại (Hình 7)
 PHIEULUU_SETTLE_REL_X: float = 0.500
@@ -356,6 +371,20 @@ PHIEULUU_UNBOX_REL_Y: float = 0.880
 # Nút "OK" khi nhận thưởng quà mốc hoàn tất (Hình 23 - nút xanh lá ở giữa)
 PHIEULUU_OK_REL_X: float = 0.500
 PHIEULUU_OK_REL_Y: float = 0.895
+
+# Nút "Xác Nhận" bảng nhận thưởng Pet (nút xanh lá rộng ngang ở đáy màn hình)
+PHIEULUU_CONFIRM_REL_X: float = 0.500
+PHIEULUU_CONFIRM_REL_Y: float = 0.897
+PHIEULUU_CONFIRM_ROI_REL = (0.04, 0.82, 0.96, 0.96)
+HSV_PHIEULUU_CONFIRM_GREEN_LOWER = [35, 100, 120]
+HSV_PHIEULUU_CONFIRM_GREEN_UPPER = [80, 255, 255]
+PHIEULUU_CONFIRM_MIN_W_RATIO: float = 0.55
+PHIEULUU_CONFIRM_MIN_H_RATIO: float = 0.035
+PHIEULUU_CONFIRM_MAX_H_RATIO: float = 0.120
+PHIEULUU_CONFIRM_MIN_ASPECT: float = 4.0
+PHIEULUU_CONFIRM_MIN_FILL: float = 0.75
+PHIEULUU_CONFIRM_CENTER_X_MIN: float = 0.40
+PHIEULUU_CONFIRM_CENTER_X_MAX: float = 0.60
 
 # Vị trí an toàn đóng popup bảo vật & giải phóng giao diện
 # Lưu ý: Tuyệt đối KHÔNG chạm tại Y >= 0.88 ở giữa màn hình (X=0.50) vì đó là vị trí nút 'X' thoát trận của mê cung!
@@ -391,10 +420,175 @@ PHIEULUU_DELAY_AFTER_UNBOX: float = 3.60
 
 # Chờ sau khi bấm OK đóng bảng quà mốc
 PHIEULUU_DELAY_AFTER_OK: float = 1.30
+# Chờ sau khi bấm Xác Nhận đóng bảng nhận thưởng Pet
+PHIEULUU_DELAY_AFTER_CONFIRM: float = 1.30
 
 # Cơ chế Chống Treo (Watchdog / Anti-stuck)
 PHIEULUU_WATCHDOG_UNKNOWN_TIMEOUT: float = 3.50    # Chạm an toàn nếu không rõ trạng thái sau 3.5s
 PHIEULUU_WATCHDOG_ACTIVATE_TIMEOUT: float = 8.00   # Kích hoạt lại cửa sổ nếu kẹt sau 8s
 PHIEULUU_SAME_STATE_MAX_RETRIES: int = 4           # Số lần bấm lại tối đa nếu trạng thái không đổi
 
+# Độ trễ thao tác với Balo & Rút lui
+PHIEULUU_DELAY_AFTER_MONSTER_SETTLE: float = 0.35
+PHIEULUU_DELAY_AFTER_BAG_OPEN: float = 0.75
+PHIEULUU_DELAY_AFTER_BAG_SCROLL: float = 0.45
+PHIEULUU_DELAY_AFTER_BAG_CLOSE: float = 0.30
+PHIEULUU_DELAY_AFTER_FLEE: float = 1.60
+
+# Chiến lược & Quy tắc EV (Expected Value) cho Smart Artifact Adventure
+PHIEULUU_DEFAULT_STRATEGY: str = "silver_ev"
+PHIEULUU_STRATEGIES = ("silver_ev", "smart_hybrid", "protect_s", "always_fight")
+PHIEULUU_VALID_MULTIPLIERS = (1, 2, 5, 10, 20, 50, 100, 200, 500)
+PHIEULUU_TORCH_OFFSETS = {1: 0, 2: 2, 3: 4, 4: 6, 5: 8}
+PHIEULUU_DEFAULT_TORCH_BONUS: int = 0
+PHIEULUU_MAX_EFFECTIVE_STAGE: int = 28
+PHIEULUU_LOSS_DROP_RATIO: float = 0.30
+PHIEULUU_LOSS_MIN_ITEMS: int = 1
+PHIEULUU_BUFF_ALWAYS_FIGHT: bool = True
+PHIEULUU_FAILSAFE_ACTION: str = "FIGHT"
+PHIEULUU_ADVANCE_CYAN_MIN_H_RATIO: float = 0.60
+PHIEULUU_ADVANCE_CYAN_ASPECT_MIN: float = 0.55
+PHIEULUU_ADVANCE_CYAN_ASPECT_MAX: float = 1.65
+PHIEULUU_BAG_ICON_MATCH_THRESHOLD: float = 0.55
+
+# Bảng kỳ vọng tổng xu bạc thu được tới lần gặp Zobo tiếp theo (theo Effective Stage 2..28+, mốc 1x)
+PHIEULUU_TOTAL_GAIN_BY_STAGE = {
+    2: 1542.1047,
+    3: 1659.0872,
+    4: 1896.5996,
+    5: 2187.5420,
+    6: 2456.4708,
+    7: 2732.0216,
+    8: 3024.3976,
+    9: 3360.7980,
+    10: 3776.0856,
+    11: 4267.1020,
+    12: 4779.7288,
+    13: 5291.9020,
+    14: 5841.9172,
+    15: 6344.6516,
+    16: 6779.4160,
+    17: 7132.5632,
+    18: 7544.0064,
+    19: 8018.6176,
+    20: 8432.9896,
+    21: 8850.0216,
+    22: 9264.7996,
+    23: 9725.1336,
+    24: 10161.5696,
+    25: 10483.8496,
+    26: 10803.0496,
+    27: 11004.6496,
+    28: 11094.2496,
+}
+
+# Giá trị ước lượng fallback (mốc 1x) theo màu độ hiếm nếu không đọc được số xu dưới thẻ
+PHIEULUU_RARITY_FALLBACK_VALUES = {
+    "blue": 480.0,
+    "purple": 1800.0,
+    "gold": 3150.0,
+    "red": 7500.0,
+    "unknown": 1000.0,
+}
+
+# ROIs tỉ lệ chuẩn (Game Viewport 9:16) cho nhận diện đa ngôn ngữ & đọc chỉ số
+PHIEULUU_STAGE_ROI_REL = (0.150, 0.006, 0.880, 0.055)
+PHIEULUU_DUNGEON_MULT_ROI_REL = (0.380, 0.050, 0.620, 0.110)
+PHIEULUU_LOBBY_MULT_ROI_REL = (0.680, 0.765, 0.900, 0.822)
+PHIEULUU_TORCH_LV_ROI_REL = (0.760, 0.860, 0.970, 0.935)
+PHIEULUU_WINRATE_ROI_REL = (0.500, 0.780, 0.970, 0.925)
+PHIEULUU_WINRATE_CORE_X_MIN: float = 0.10
+PHIEULUU_WINRATE_CORE_X_MAX: float = 0.88
+PHIEULUU_WINRATE_DARK_V_MAX: int = 130
+PHIEULUU_WINRATE_MIN_DARK_FRAC: float = 0.35
+PHIEULUU_WINRATE_BRIGHT_V_MIN: int = 165
+PHIEULUU_WINRATE_MIN_BRIGHT_FRAC: float = 0.05
+PHIEULUU_WINRATE_TEXT_THRESHOLDS = (160, 180, 145)
+PHIEULUU_WINRATE_PCT_MATCH_THRESHOLD: float = 0.42
+PHIEULUU_WINRATE_DIGIT_MATCH_THRESHOLD: float = 0.48
+
+# Lưới ô cổ vật trong Popup Balo (tự mở rộng 1..9 hàng x 4 cột neo ngay trên nút Ba lô)
+PHIEULUU_BAG_POPUP_ROI_REL = (0.025, 0.130, 0.620, 0.430)
+PHIEULUU_BAG_ROW_Y_RELS = ((0.123, 0.156), (0.209, 0.242), (0.295, 0.328), (0.382, 0.415))
+PHIEULUU_BAG_COL_X_RELS = ((0.055, 0.170), (0.200, 0.315), (0.350, 0.465), (0.495, 0.610))
+PHIEULUU_BAG_CARD_Y_RELS = ((0.066, 0.156), (0.152, 0.242), (0.238, 0.328), (0.324, 0.415))
+PHIEULUU_BAG_CARD_X_RELS = ((0.030, 0.160), (0.175, 0.305), (0.322, 0.452), (0.468, 0.598))
+PHIEULUU_BAG_ROW_STRIDE_Y: float = 0.086
+PHIEULUU_BAG_MAX_ROWS: int = 9
+PHIEULUU_BAG_MIN_VISIBLE_ROW_Y2: float = 0.035
+PHIEULUU_BAG_TOP_CLIPPED_Y_THRESHOLD: float = 0.015
+PHIEULUU_BAG_DUNGEON_BTN_REL_Y: float = 0.867
+PHIEULUU_BAG_DUNGEON_SYNC_MIN_ITEMS: int = 12
+PHIEULUU_PILL_WHITE_MIN_V: int = 150
+PHIEULUU_BAG_RETRY_WHITE_MIN_V: int = 130
+PHIEULUU_PILL_WHITE_MAX_S: int = 85
+PHIEULUU_PILL_MIN_DARK_RATIO: float = 0.12
+PHIEULUU_BAG_ANCHOR_REF_X: float = 0.092
+PHIEULUU_BAG_MAX_X_SHIFT: float = 0.030
+PHIEULUU_BAG_ANCHOR_REF_Y: float = 0.504
+PHIEULUU_BAG_DUNGEON_MIN_Y: float = 0.650
+
+# Thông số vuốt cuộn Balo khi có > 12..16 món
+PHIEULUU_BAG_SWIPE_X_REL: float = 0.315
+PHIEULUU_BAG_SWIPE_TOP_Y_REL: float = 0.220
+PHIEULUU_BAG_SWIPE_BOTTOM_Y_REL: float = 0.395
+PHIEULUU_BAG_SWIPE_DURATION_MS: int = 450
+PHIEULUU_BAG_MAX_SCROLLS: int = 5
+PHIEULUU_BAG_SCROLL_DIFF_THRESHOLD: float = 4.5
+
+# Ngưỡng HSV nhận diện độ hiếm (Blue, Purple, Gold, Red) & huy hiệu Grade S
+HSV_PHIEULUU_RARITY_BLUE_LOWER = [95, 95, 110]
+HSV_PHIEULUU_RARITY_BLUE_UPPER = [118, 255, 255]
+HSV_PHIEULUU_RARITY_PURPLE_LOWER = [130, 110, 95]
+HSV_PHIEULUU_RARITY_PURPLE_UPPER = [155, 255, 255]
+HSV_PHIEULUU_RARITY_GOLD_LOWER = [15, 115, 150]
+HSV_PHIEULUU_RARITY_GOLD_UPPER = [32, 255, 255]
+HSV_PHIEULUU_RARITY_RED_LOWER1 = [0, 120, 140]
+HSV_PHIEULUU_RARITY_RED_UPPER1 = [10, 255, 255]
+HSV_PHIEULUU_RARITY_RED_LOWER2 = [170, 120, 140]
+HSV_PHIEULUU_RARITY_RED_UPPER2 = [180, 255, 255]
+
+HSV_PHIEULUU_GRADE_S_LOWER1 = [150, 75, 100]
+HSV_PHIEULUU_GRADE_S_UPPER1 = [180, 255, 255]
+HSV_PHIEULUU_GRADE_S_LOWER2 = [150, 75, 100]
+HSV_PHIEULUU_GRADE_S_UPPER2 = [180, 255, 255]
+PHIEULUU_GRADE_S_BADGE_Y_RATIO: float = 0.46
+PHIEULUU_GRADE_S_BADGE_X_RATIO: float = 0.54
+PHIEULUU_GRADE_S_MIN_PX: int = 18
+PHIEULUU_GRADE_S_MATCH_THRESHOLD: float = 0.58
+PHIEULUU_DIGIT_MATCH_THRESHOLD: float = 0.48
+PHIEULUU_DIGIT_MIN_SCORE_LOWRES: float = 0.42
+PHIEULUU_MULT_MIN_COMP_HEIGHT_RATIO: float = 0.22
+PHIEULUU_COIN_MAX_LEFT_RATIO: float = 0.44
+PHIEULUU_DIGIT_MERGE_ASPECT_THRESHOLD: float = 1.08
+PHIEULUU_STAGE_BADGE18_X_MIN: float = 0.670
+PHIEULUU_STAGE_PLUS_GAP_RATIO: float = 1.60
+
+# ==============================================================================
+# 7. CẤU HÌNH ĐA GIẢ LẬP (MULTI-INSTANCE ADB & HOTKEY)
+# ==============================================================================
+ADB_SOCKET_PING_TIMEOUT: float = 0.08
+ADB_CONNECT_TIMEOUT: float = 2.0
+ADB_COMMON_PORTS = [
+    ("LDPlayer", "5555"),
+    ("LDPlayer 2", "5557"),
+    ("LDPlayer 3", "5559"),
+    ("LDPlayer 4", "5561"),
+    ("LDPlayer 5", "5563"),
+    ("MuMu Player", "7555"),
+    ("MuMu Player 12", "16384"),
+    ("MuMu Player 12 #2", "16416"),
+    ("MuMu Player 12 #3", "16448"),
+    ("MuMu Player 12 #4", "16480"),
+    ("NoxPlayer", "62001"),
+    ("NoxPlayer 2", "62025"),
+    ("NoxPlayer 3", "62026"),
+    ("NoxPlayer 4", "62027"),
+    ("MEmu", "21503"),
+    ("MEmu 2", "21513"),
+    ("MEmu 3", "21523"),
+    ("MEmu 4", "21533"),
+]
+AVAILABLE_HOTKEYS = ["F8", "F9", "F10", "F11", "Tắt"]
+DEFAULT_HOTKEY: str = "F8"
 
