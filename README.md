@@ -60,14 +60,31 @@ Tool đồng bộ thao tác theo thời gian thực dựa trên khung hình gi�
 
 ---
 
-## 4. Chế Độ Đọc Màn Hình (MSS vs ADB)
+## 4. Chế Độ Đọc Màn Hình (MSS vs ADB) & Lưu Ý Tránh Lỗi
 
-- **Hiển thị (Nhanh - MSS)** *(mặc định, bắt buộc cho Auto Câu Cá)*:
-  - Tốc độ ~5ms/frame.
-  - **Không thu nhỏ (minimize)** giả lập và **không để cửa sổ khác (kể cả cửa sổ tool) che vùng game**.
-- **Chạy ngầm (ADB - Che/Ẩn)** *(chỉ dành cho Auto Rally & Auto Phiêu Lưu)*:
-  - Chụp thẳng từ Android (~0.4s/nhịp).
-  - **Che cửa sổ khác hoặc thu nhỏ giả lập vẫn chạy.** Nếu minimize BlueStacks, hãy tắt **Eco Mode** để game không bị dừng hình.
+| Chế độ | Tốc độ | Áp dụng cho | Che / Thu nhỏ (Minimize) |
+| :--- | :---: | :--- | :--- |
+| **Hiển thị (MSS)** *(mặc định)* | ~5ms/frame | Tất cả *(bắt buộc cho Câu Cá)* | Để hiển thị bình thường, **không che / không minimize** |
+| **Chạy ngầm (ADB)** | ~0.4s/nhịp | Auto Rally, Auto Phiêu Lưu | **Che cửa sổ khác hoặc minimize vẫn chạy bình thường** |
+
+### Hiển thị (Nhanh - MSS)
+- **Cách dùng:** Để cửa sổ giả lập mở bình thường trên màn hình (có thể đặt gọn 1 góc hoặc chuyển sang màn hình phụ), miễn là **không bị thu nhỏ (minimize)** và **không để cửa sổ khác (kể cả app Auto hay popup thông báo) che lên vùng game**.
+- **Điều chỉnh để không gặp lỗi nhận diện:**
+  - **Tắt Night Light (Ánh sáng ban đêm), f.lux, bộ lọc ánh sáng xanh và HDR** của Windows — MSS chụp trực tiếp màn hình hiển thị nên ám vàng/lệch màu sẽ làm bot nhận sai thẻ Rally hoặc rãnh vàng Câu Cá.
+  - **Không kéo giả lập tràn ra ngoài mép màn hình** (tránh bị cắt khung hình) và đóng thanh quảng cáo/sidebar nếu nó che vùng game.
+  - **Không khóa màn hình (`Win + L`)** và không để Windows tự vào chế độ **Sleep** khi đang treo máy.
+
+### Chạy ngầm (ADB - Che/Ẩn)
+- **Cách dùng:** Chụp thẳng khung hình từ bên trong Android nên bạn có thể **mở cửa sổ khác đè lên hoặc thu nhỏ (minimize) giả lập xuống taskbar** mà bot vẫn chạy ngầm bình thường.
+- **Điều chỉnh để không gặp lỗi khi chạy ngầm:**
+  - **Tắt Eco Mode** trên BlueStacks *(hoặc tắt giới hạn FPS nền trên LDPlayer/MuMu)* để game không bị đóng băng hình khi thu nhỏ.
+  - **Tắt chế độ Sleep của Windows** (tắt màn hình thì vẫn chạy được, nhưng máy vào Sleep sẽ ngắt kết nối ADB).
+  - Nếu dùng nhiều cửa sổ giả lập cùng lúc, bấm nút **`ADB`** trên app để kiểm tra/chọn đúng cổng của từng giả lập.
+
+### Lưu ý chung cho cả 2 chế độ
+- **Khởi động lại giả lập sau khi bật ADB** (đặc biệt trên LDPlayer, Nox, MuMu, MEmu) rồi mới bấm **Quét Giả Lập**.
+- **Độ phân giải & tài nguyên:** Nên để khổ dọc **900×1600** hoặc **720×1280** (Phone mode), cấp tối thiểu **2 Core / 4 GB RAM** (khuyên dùng **4 Core / 4–8 GB RAM**, 30–60 FPS) để tránh giật hình, click trượt.
+- **Tải file từ GitHub bị Edge/Chrome chặn** (*"isn't commonly downloaded"*): Di chuột vào file ở mục **Downloads** → bấm **`...`** → **Keep (Giữ)** → **Show more** → **Keep anyway (Vẫn giữ)**.
 
 ---
 
