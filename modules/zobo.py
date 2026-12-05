@@ -449,8 +449,9 @@ def _check_shaman_body_color_guard(frame: np.ndarray, cx: int, cy: int, radius: 
         getattr(config, "HSV_ZOBO_SHAMAN_PURPLE_LOWER", [125, 60, 70]),
         getattr(config, "HSV_ZOBO_SHAMAN_PURPLE_UPPER", [165, 255, 255]),
     )
-    min_ratio = float(getattr(config, "ZOBO_SHAMAN_COLOR_GUARD_MIN_RATIO", 0.035))
-    return (green_r + purple_r) >= min_ratio
+    min_green = float(getattr(config, "ZOBO_SHAMAN_COLOR_GUARD_MIN_GREEN", 0.015))
+    min_purple = float(getattr(config, "ZOBO_SHAMAN_COLOR_GUARD_MIN_PURPLE", 0.015))
+    return green_r >= min_green and purple_r >= min_purple
 
 
 def detect_shaman_full(
@@ -473,8 +474,8 @@ def detect_shaman_full(
 
     # Detector A: Full Shaman icon / red spawn alert bubble
     shaman_tpl = templates.get("shaman")
-    bubble_thresh = float(getattr(config, "ZOBO_SHAMAN_BUBBLE_THRESHOLD", 0.53))
-    scales_a = list(getattr(config, "ZOBO_SHAMAN_SCALES", [0.45, 0.55, 0.66, 0.78, 0.92, 1.08]))
+    bubble_thresh = float(getattr(config, "ZOBO_SHAMAN_BUBBLE_THRESHOLD", 0.58))
+    scales_a = list(getattr(config, "ZOBO_SHAMAN_SCALES", [0.50, 0.62, 0.76, 0.90, 1.06]))
     best_raw_score = 0.0
     if shaman_tpl is not None and shaman_tpl.size > 0:
         sc_a, cx_a, cy_a, best_s = match_template_multiscale(scan_crop, shaman_tpl, scales_a)
@@ -489,10 +490,10 @@ def detect_shaman_full(
                 source="bubble",
             )
 
-    # Detector B: Tight wooden mask (normal + horizontal flip) + green/purple body color guard
+    # Detector B: Tight wooden mask (normal + horizontal flip) + green AND purple body color guard
     mask_tpl = templates.get("shaman_mask")
-    sprite_thresh = float(getattr(config, "ZOBO_SHAMAN_SPRITE_THRESHOLD", 0.50))
-    scales_b = list(getattr(config, "ZOBO_SHAMAN_SPRITE_SCALES", [0.38, 0.46, 0.56, 0.68, 0.82]))
+    sprite_thresh = float(getattr(config, "ZOBO_SHAMAN_SPRITE_THRESHOLD", 0.60))
+    scales_b = list(getattr(config, "ZOBO_SHAMAN_SPRITE_SCALES", [0.48, 0.58, 0.70, 0.84]))
     if mask_tpl is not None and mask_tpl.size > 0:
         candidates: List[Tuple[str, np.ndarray]] = [
             ("sprite", mask_tpl),
@@ -505,8 +506,8 @@ def detect_shaman_full(
             if sc_b >= sprite_thresh and sc_b > best_match.score:
                 abs_cx = int(ox + cx_b)
                 abs_cy = int(oy + cy_b)
-                guard_radius = max(24, int(mask_tpl.shape[1] * best_s * 1.15))
-                if _check_shaman_body_color_guard(frame, abs_cx, abs_cy, guard_radius):
+                guard_radius = max(28, int(mask_tpl.shape[1] * best_s * 1.40))
+                if sc_b >= 0.70 or _check_shaman_body_color_guard(frame, abs_cx, abs_cy, guard_radius):
                     best_match = ShamanMatch(
                         found=True,
                         cx=abs_cx,
