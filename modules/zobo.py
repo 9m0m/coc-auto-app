@@ -61,7 +61,8 @@ class ZoboFrameObservation:
 class ZoboRunState:
     """Trạng thái nội bộ của phiên chạy Auto Zobo."""
 
-    submode: str = "dry_run"  # "dry_run" | "farm_1x" | "hunt_200x" | "auto_full"
+    submode: str = "farm_1x"  # "dry_run" | "farm_1x" | "hunt_200x" | "auto_full"
+    use_enrage_1x: bool = True
     use_enrage_200x: bool = True
     max_fire_sec: float = 7.0
     farm_duration_sec: float = 180.0
@@ -830,9 +831,10 @@ def run_zobo_loop(
     log_cb: Callable[[str], None],
     capture_mode: str = "mss",
     click_mode: str = "adb",
-    submode: str = "dry_run",
+    submode: str = "farm_1x",
     max_fire_sec: Optional[float] = None,
     use_enrage_200x: Optional[bool] = None,
+    use_enrage_1x: Optional[bool] = None,
 ) -> None:
     """Vòng lặp chạy chính của Auto Zobo Shooter (hỗ trợ MSS siêu tốc & ADB chạy ngầm)."""
     templates = load_zobo_templates()
@@ -845,6 +847,11 @@ def run_zobo_loop(
         if max_fire_sec is None
         else max_fire_sec
     )
+    enrage_1x = bool(
+        getattr(config, "ZOBO_USE_ENRAGE_IN_1X", True)
+        if use_enrage_1x is None
+        else use_enrage_1x
+    )
     enrage_200x = bool(
         getattr(config, "ZOBO_USE_ENRAGE_IN_200X_DEFAULT", True)
         if use_enrage_200x is None
@@ -853,6 +860,7 @@ def run_zobo_loop(
 
     state = ZoboRunState(
         submode=submode,
+        use_enrage_1x=enrage_1x,
         use_enrage_200x=enrage_200x,
         max_fire_sec=fire_cap,
         farm_duration_sec=float(getattr(config, "ZOBO_FARM_1X_DURATION_SEC", 180.0)),
@@ -864,15 +872,16 @@ def run_zobo_loop(
     eff_click = "adb" if capture_mode == "adb" else click_mode
 
     mode_names = {
-        "dry_run": "Dry-Run 200× (0 xu)",
+        "dry_run": "Test 200× (0 xu)",
         "farm_1x": "Farm Buff 1×",
         "hunt_200x": "Săn Shaman 200×",
         "auto_full": "Auto Đầy Đủ (1× ↔ 200×)",
     }
+    enrage_label = "Tự bật" if (enrage_1x if submode == "farm_1x" else enrage_200x) else "Tắt"
+    extra_info = f" | Bắn tối đa: {fire_cap:.1f}s" if submode == "hunt_200x" else ""
     log_cb(
         f"Bắt đầu Auto Zobo [{mode_names.get(submode, submode)}] | "
-        f"Chụp: {capture_mode.upper()} | Bắn tối đa: {fire_cap:.1f}s | "
-        f"Cuồng Nộ 200×: {'Bật' if enrage_200x else 'Tắt'}"
+        f"Đọc ảnh: {capture_mode.upper()} | Cuồng Nộ: {enrage_label}{extra_info}"
     )
 
     last_log_reason = ""
@@ -1126,7 +1135,7 @@ def run_zobo_loop(
                 target_rx, target_ry, _ = target
                 enrage_cd = float(getattr(config, "ZOBO_ENRAGE_DURATION_SEC", 15.0))
                 if (
-                    getattr(config, "ZOBO_USE_ENRAGE_IN_1X", True)
+                    state.use_enrage_1x
                     and obs.enrage_available
                     and now >= state.enrage_retry_after
                     and (now - state.last_enrage_time) >= enrage_cd

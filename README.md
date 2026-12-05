@@ -58,14 +58,19 @@ Tool đồng bộ thao tác theo thời gian thực dựa trên khung hình gi�
 - **Chọn Nâng đuốc:** Chọn đúng cấp Đuốc của bạn theo mốc Xu Bạc cá nhân (`Lv.1` `+0`, `Lv.2` `900k`, `Lv.3` `1.9M`, `Lv.4` `5M`, `Lv.5` `14M`). *(Lưu ý: icon cánh tay `Lv.1..3` góc dưới màn hình là số đồng đội online, không phải cấp Đuốc).*
 - *(Tool tự ưu tiên Đánh nếu đang giữ Buff ngon, và tự đóng Ba lô hộ nếu bạn lỡ mở sẵn giữa đường để khỏi bị kẹt).*
 
+### Auto Zobo Shooter
+- **Farm Buff `1×`:** Tự lùi về phòng `1×`, tự nhắm và nhấn giữ vào cụm quái đông nhất (ngừng bắn khi sân trống, né 4 bệ người chơi và tự đóng popup nếu lỡ bật). Có thể chọn **Tự bật** hoặc **Tắt** `Cuồng Nộ` (nếu hết `Cuồng Nộ x0` sẽ tự nghỉ `45s` rồi mới thử lại). **Khuyên dùng `Chạy ngầm (ADB)`** để treo thoải mái không chiếm chuột.
+- **Săn Shaman `200×`:** Tự ra vào Lobby `200×` liên tục; không có Shaman thoát ngay (`0 xu`). Thấy Shaman sẽ bật `Khóa Mục Tiêu` *(kèm `Cuồng Nộ` nếu bật)* → khóa bắn Shaman và thoát ngay khi Shaman chết/bị KS hoặc hết thời gian bắn tối đa (`5s / 7s / 9s`). **Khuyên dùng `Hiển thị (MSS)`** để thoát nhanh `~0.12s` tránh bắn thừa xu.
+- **Test `200×` (`0 xu`):** Chỉ ra vào `200×` quét Shaman và ghi log, không bấm buff và không bắn — nên chạy thử 1–2 phút trước khi săn thật.
+
 ---
 
-## 4. Chế Độ Đọc Màn Hình (MSS vs ADB) & Lưu Ý Tránh Lỗi
+## 4. Chế Độ Đọc Màn Hình (MSS vs ADB) & Khuyên Dùng
 
-| Chế độ | Tốc độ | Áp dụng cho | Che / Thu nhỏ (Minimize) |
-| :--- | :---: | :--- | :--- |
-| **Hiển thị (MSS)** *(mặc định)* | ~5ms/frame | Tất cả *(bắt buộc cho Câu Cá)* | Để hiển thị bình thường, **không che / không minimize** |
-| **Chạy ngầm (ADB)** | ~0.4s/nhịp | Auto Rally, Auto Phiêu Lưu | **Che cửa sổ khác hoặc minimize vẫn chạy bình thường** |
+| Chế độ | Tốc độ | Chiếm chuột? | Che / Thu nhỏ | Khuyên dùng cho |
+| :--- | :---: | :---: | :--- | :--- |
+| **Hiển thị (MSS)** | ~15ms/frame | **Có** *(ở Câu Cá & Zobo để phản xạ tức thì)* | Không che / không minimize | **Câu Cá**, **Zobo (Săn `200×`)** |
+| **Chạy ngầm (ADB)** | ~0.3–0.4s/nhịp | **Không** | Che hoặc minimize vẫn chạy | **Rally**, **Phiêu Lưu**, **Zobo (`Farm 1×`)** |
 
 ### Hiển thị (Nhanh - MSS)
 - **Cách dùng:** Để cửa sổ giả lập mở bình thường trên màn hình (có thể đặt gọn 1 góc hoặc chuyển sang màn hình phụ), miễn là **không bị thu nhỏ (minimize)** và **không để cửa sổ khác (kể cả app Auto hay popup thông báo) che lên vùng game**.

@@ -57,7 +57,7 @@ class HelpDialog(ctk.CTkToplevel):
 
         self._build_content()
 
-        width, height = 450, 625
+        width, height = 455, 665
         try:
             x = max(0, parent.winfo_x() + (parent.winfo_width() - width) // 2)
             y = max(0, parent.winfo_y() + (parent.winfo_height() - height) // 2)
@@ -116,19 +116,21 @@ class HelpDialog(ctk.CTkToplevel):
             "• Khổ dọc khuyến nghị: 900x1600 hoặc 720x1280 (Phone mode)",
         )
         self._add_section(
-            "2. Hiển thị (MSS) vs Chạy ngầm (ADB)",
-            "• Hiển thị (MSS) & Câu Cá: Không minimize và không để cửa sổ khác\n"
-            "  (kể cả app Auto) che vùng game.\n"
-            "• Rally / Phiêu Lưu: Chọn 'Chạy ngầm (ADB)' để che hoặc thu nhỏ\n"
-            "  (tắt Eco Mode của BlueStacks để game không bị dừng hình).",
+            "2. Chọn Hiển thị (MSS) hay Chạy ngầm (ADB)?",
+            "• Hiển thị (MSS): Đọc ảnh cực nhanh, có chiếm chuột ở Câu Cá / Zobo\n"
+            "  để phản xạ tức thì. Không che hoặc thu nhỏ giả lập.\n"
+            "  -> Khuyên dùng: Câu Cá, Zobo (Săn Shaman 200×).\n"
+            "• Chạy ngầm (ADB): Không chiếm chuột, che/thu nhỏ vẫn chạy (nhớ tắt\n"
+            "  Eco Mode trên BlueStacks), nhưng đọc ảnh trễ ~0.3s.\n"
+            "  -> Khuyên dùng: Rally, Phiêu Lưu, Zobo (Farm Buff 1×).",
         )
         self._add_section(
-            "3. Chế độ, Treo 2 Acc & Phím tắt",
-            "• Auto Rally: Tự mở Chat Liên Minh & tham gia Rally (Gold Rush / Dune)\n"
-            "• Auto Câu Cá: Mở sẵn hồ câu · Hỗ trợ Chiếm chuột (0.02s) / Click ảo\n"
-            "• Auto Phiêu Lưu: Hỗ trợ Tiếng Việt & Tiếng Anh · Discord: 9m0m\n"
-            "• Treo 2 giả lập: Mở 2 cửa sổ app, chọn riêng từng Giả lập\n"
-            "  và đổi phím tắt (F8 / F9) để điều khiển độc lập từng acc.",
+            "3. Chế độ, Auto Zobo & Treo 2 Acc",
+            "• Rally / Câu Cá / Phiêu Lưu: Mở sẵn màn tương ứng rồi bấm Bắt Đầu.\n"
+            "• Zobo: 'Farm Buff 1×' (ADB) để tích buff · 'Săn Shaman 200×' (MSS)\n"
+            "  để cày điểm · Mới chạy thử nên chọn 'Test 200× (0 xu)' trước.\n"
+            "• Treo 2 giả lập: Mở 2 cửa sổ app, chọn riêng từng Giả lập và đổi\n"
+            "  phím tắt (F8 / F9) để điều khiển độc lập · Discord: 9m0m",
         )
         self._add_section(
             "4. Auto Phiêu Lưu: Chiến lược EV & Đuốc",
@@ -212,14 +214,13 @@ class AutoApp(ctk.CTk):
             "Lv.4 (+6 · 5M Bạc)": 6,
             "Lv.5 (+8 · 14M Bạc)": 8,
         }
-        self.zobo_submode: str = getattr(config, "ZOBO_DEFAULT_SUBMODE", "dry_run")
+        self.zobo_submode: str = "farm_1x"
         self.zobo_max_fire_sec: float = float(getattr(config, "ZOBO_DEFAULT_MAX_FIRE_SEC", 7.0))
-        self.zobo_use_enrage_200x: bool = bool(getattr(config, "ZOBO_USE_ENRAGE_IN_200X_DEFAULT", True))
+        self.zobo_use_enrage: bool = True
         self._zobo_submode_map: Dict[str, str] = {
-            "Dry-Run 200× (0 xu · Test)": "dry_run",
             "Farm Buff 1×": "farm_1x",
             "Săn Shaman 200×": "hunt_200x",
-            "Auto Đầy Đủ (1× ↔ 200×)": "auto_full",
+            "Test 200× (0 xu)": "dry_run",
         }
         self._zobo_fire_sec_map: Dict[str, float] = {
             "5s (Tiết kiệm xu)": 5.0,
@@ -755,7 +756,7 @@ class AutoApp(ctk.CTk):
             dynamic_resizing=False,
             command=self._on_zobo_submode_changed,
         )
-        self.opt_zobo_submode.set("Dry-Run 200× (0 xu · Test)")
+        self.opt_zobo_submode.set("Farm Buff 1×")
         self.opt_zobo_submode.pack(side="left", fill="x", expand=True)
 
         self.row_zobo_fire = ctk.CTkFrame(self.options_container, fg_color="transparent")
@@ -789,10 +790,10 @@ class AutoApp(ctk.CTk):
         self.row_zobo_enrage, self.btn_zobo_enrage_on, self.btn_zobo_enrage_off = self._make_segmented_row(
             self.options_container,
             "Cuồng Nộ",
-            "Bật ở 200×",
-            "Chỉ 1×",
-            lambda: self._set_zobo_enrage_200x(True),
-            lambda: self._set_zobo_enrage_200x(False),
+            "Tự bật",
+            "Tắt",
+            lambda: self._set_zobo_enrage(True),
+            lambda: self._set_zobo_enrage(False),
         )
 
         # 1 dòng gợi ý ngắn gọn duy nhất
@@ -818,9 +819,13 @@ class AutoApp(ctk.CTk):
             click_txt = "Phản xạ 0.02s (tạm giữ chuột khi giật)" if self.fishing_click_mode == "mouse" else "ADB ngầm (trễ ~300ms)"
             self.lbl_mode_hint.configure(text=f"{click_txt} · Không che hoặc thu nhỏ giả lập")
         elif self.selected_mode == "zobo":
-            cap_txt = "MSS siêu tốc (~120ms thoát KS)" if self.capture_mode == "mss" else "ADB chạy ngầm"
-            sub_label = self.opt_zobo_submode.get() if hasattr(self, "opt_zobo_submode") else "Dry-Run 200×"
-            self.lbl_mode_hint.configure(text=f"{sub_label} · {cap_txt}")
+            if self.zobo_submode == "farm_1x":
+                tip = "Khuyên dùng ADB chạy ngầm (không chiếm chuột) · MSS sẽ chiếm chuột"
+            elif self.zobo_submode == "hunt_200x":
+                tip = "Khuyên dùng MSS (chiếm chuột, thoát nhanh ~0.12s khi Shaman chết/KS)"
+            else:
+                tip = "Chỉ ra vào 200× quét Shaman & ghi log · Không bắn, không tốn xu"
+            self.lbl_mode_hint.configure(text=tip)
         else:
             cap_txt = "Chạy ngầm ADB (che/thu nhỏ vẫn chạy, tắt Eco Mode)" if self.capture_mode == "adb" else "Hiển thị MSS (không che/thu nhỏ giả lập)"
             strat_label = self.opt_adv_strategy.get() if hasattr(self, "opt_adv_strategy") else "Tối ưu Bạc (EV)"
@@ -845,8 +850,10 @@ class AutoApp(ctk.CTk):
             self.row_capture.pack(fill="x", pady=(0, 4))
         elif self.selected_mode == "zobo":
             self.row_zobo_submode.pack(fill="x", pady=(0, 6))
-            self.row_zobo_fire.pack(fill="x", pady=(0, 6))
-            self.row_zobo_enrage.pack(fill="x", pady=(0, 6))
+            if self.zobo_submode == "hunt_200x":
+                self.row_zobo_fire.pack(fill="x", pady=(0, 6))
+            if self.zobo_submode in ("farm_1x", "hunt_200x"):
+                self.row_zobo_enrage.pack(fill="x", pady=(0, 6))
             self.row_capture.pack(fill="x", pady=(0, 4))
 
         self._update_mode_hint()
@@ -854,27 +861,27 @@ class AutoApp(ctk.CTk):
     def _on_zobo_submode_changed(self, label: str) -> None:
         if self.is_running:
             return
-        self.zobo_submode = self._zobo_submode_map.get(label, "dry_run")
+        self.zobo_submode = self._zobo_submode_map.get(label, "farm_1x")
         self.log(f"Zobo: Chế độ -> {label}")
-        self._update_mode_hint()
+        self._refresh_option_rows()
 
     def _on_zobo_fire_changed(self, label: str) -> None:
         if self.is_running:
             return
         self.zobo_max_fire_sec = float(self._zobo_fire_sec_map.get(label, 7.0))
-        self.log(f"Zobo: Thời gian bắn tối đa -> {self.zobo_max_fire_sec:.1f}s")
+        self.log(f"Zobo: Bắn tối đa -> {self.zobo_max_fire_sec:.1f}s")
         self._update_mode_hint()
 
-    def _set_zobo_enrage_200x(self, enabled: bool) -> None:
+    def _set_zobo_enrage(self, enabled: bool) -> None:
         if self.is_running:
             return
-        self.zobo_use_enrage_200x = bool(enabled)
+        self.zobo_use_enrage = bool(enabled)
         if enabled:
             self._update_pair_style(self.btn_zobo_enrage_on, self.btn_zobo_enrage_off)
-            self.log("Zobo: Cuồng Nộ ở 200× -> Bật (dùng cả 2 buff)")
+            self.log("Zobo: Cuồng Nộ -> Tự bật")
         else:
             self._update_pair_style(self.btn_zobo_enrage_off, self.btn_zobo_enrage_on)
-            self.log("Zobo: Cuồng Nộ ở 200× -> Tắt (chỉ dùng ở 1×)")
+            self.log("Zobo: Cuồng Nộ -> Tắt hẳn")
         self._update_mode_hint()
 
     def _on_adventure_strategy_changed(self, label: str) -> None:
@@ -1446,7 +1453,8 @@ class AutoApp(ctk.CTk):
                         click_mode="mouse" if self.capture_mode == "mss" else "adb",
                         submode=self.zobo_submode,
                         max_fire_sec=self.zobo_max_fire_sec,
-                        use_enrage_200x=self.zobo_use_enrage_200x,
+                        use_enrage_200x=self.zobo_use_enrage,
+                        use_enrage_1x=self.zobo_use_enrage,
                     )
             except Exception as e:
                 self.log(f"[Lỗi tiến trình] {e}")
