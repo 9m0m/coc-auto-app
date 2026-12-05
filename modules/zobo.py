@@ -537,12 +537,12 @@ def track_shaman_local_roi(
     templates: Dict[str, np.ndarray],
     locked_scale: float,
 ) -> ShamanMatch:
-    """Quét nhanh (~5-8ms) trên vùng ROI cục bộ quanh Shaman (hỗ trợ cả lúc bong bóng đỏ tắt chuyển sang thân đi)."""
+    """Quét nhanh (~5-8ms) trên vùng ROI cục bộ quanh Shaman (chống nhiễu nền để thoát ngay khi bị KS)."""
     if roi_bgr is None or roi_bgr.size == 0:
         return ShamanMatch()
     shaman_tpl = templates.get("shaman")
     mask_tpl = templates.get("shaman_mask")
-    track_thresh = float(getattr(config, "ZOBO_SHAMAN_TRACK_THRESHOLD", 0.42))
+    track_thresh = float(getattr(config, "ZOBO_SHAMAN_TRACK_THRESHOLD", 0.52))
     # Quét tỉ lệ đã khóa + 2 tỉ lệ thân Shaman phổ biến để không trượt khi bong bóng đỏ biến mất
     track_scales = sorted(set([round(locked_scale, 2), 0.48, 0.58]))
 
@@ -551,14 +551,16 @@ def track_shaman_local_roi(
         for cand_tpl in (mask_tpl, cv2.flip(mask_tpl, 1)):
             sc, cx, cy, used_s = match_template_multiscale(roi_bgr, cand_tpl, track_scales)
             if sc >= track_thresh and sc > best.score:
-                best = ShamanMatch(
-                    found=True,
-                    cx=int(roi_left + cx),
-                    cy=int(roi_top + cy),
-                    score=sc,
-                    scale=used_s,
-                    source="local_roi",
-                )
+                guard_r = max(26, int(mask_tpl.shape[1] * used_s * 1.40))
+                if sc >= 0.65 or _check_shaman_body_color_guard(roi_bgr, cx, cy, guard_r):
+                    best = ShamanMatch(
+                        found=True,
+                        cx=int(roi_left + cx),
+                        cy=int(roi_top + cy),
+                        score=sc,
+                        scale=used_s,
+                        source="local_roi",
+                    )
     if not best.found and shaman_tpl is not None and shaman_tpl.size > 0:
         sc, cx, cy, used_s = match_template_multiscale(roi_bgr, shaman_tpl, track_scales)
         if sc >= track_thresh:
