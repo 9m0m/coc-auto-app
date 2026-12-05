@@ -49,6 +49,7 @@ class ZoboFrameObservation:
     enrage_score: float = 0.0
     lockon_available: bool = False
     enrage_available: bool = False
+    profile_popup_open: bool = False
     shaman: ShamanMatch = None  # type: ignore
 
     def __post_init__(self) -> None:
@@ -197,7 +198,72 @@ def _tap_pixel(
         return
     rel_x = max(0.0, min(1.0, float(px) / float(vw)))
     rel_y = max(0.0, min(1.0, float(py) / float(vh)))
+    rel_x, rel_y = clamp_away_from_pedestals(rel_x, rel_y)
     _tap_point(click_mode, adb, vp, rel_x, rel_y, desc=desc, log_cb=log_cb, fast=fast)
+
+
+def clamp_away_from_pedestals(rel_x: float, rel_y: float) -> Tuple[float, float]:
+    """Đẩy tọa độ bắn ra khỏi 4 vùng bệ đứng người chơi để không bao giờ mở nhầm Profile."""
+    rx = max(0.0, min(1.0, float(rel_x)))
+    ry = max(0.0, min(1.0, float(rel_y)))
+    zones = getattr(
+        config,
+        "ZOBO_PEDESTAL_EXCLUSION_ZONES",
+        [
+            (0.260, 0.140, 0.660, 0.345),
+            (0.000, 0.425, 0.245, 0.640),
+            (0.675, 0.425, 1.000, 0.640),
+            (0.240, 0.685, 0.720, 0.895),
+        ],
+    )
+    center_x, center_y = 0.460, 0.500
+    for _ in range(2):
+        inside = False
+        for zx1, zy1, zx2, zy2 in zones:
+            if zx1 <= rx <= zx2 and zy1 <= ry <= zy2:
+                inside = True
+                # Đẩy nhẹ về phía tâm sân (an toàn khỏi cả 4 bệ)
+                if zx1 <= 0.01:
+                    rx = zx2 + 0.015
+                elif zx2 >= 0.99:
+                    rx = zx1 - 0.015
+                elif ry < center_y:
+                    ry = zy2 + 0.015
+                else:
+                    ry = zy1 - 0.015
+                break
+        if not inside:
+            break
+    return max(0.05, min(0.95, rx)), max(0.10, min(0.90, ry))
+
+
+def detect_profile_popup(frame: np.ndarray) -> bool:
+    """Nhận diện Popup Profile người chơi (thẻ tím sáng + nền trắng lớn) để tự đóng ngay."""
+    if frame is None or frame.size == 0:
+        return False
+    roi, _, _ = crop_rel(
+        frame,
+        getattr(config, "ZOBO_PROFILE_POPUP_ROI_REL", (0.050, 0.280, 0.850, 0.950)),
+    )
+    if roi is None or roi.size == 0:
+        return False
+    try:
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        total = float(roi.shape[0] * roi.shape[1])
+        purple_mask = cv2.inRange(
+            hsv,
+            np.array(getattr(config, "HSV_ZOBO_PROFILE_PURPLE_LOWER", [115, 90, 180]), dtype=np.uint8),
+            np.array(getattr(config, "HSV_ZOBO_PROFILE_PURPLE_UPPER", [140, 195, 255]), dtype=np.uint8),
+        )
+        purple_r = float(np.count_nonzero(purple_mask)) / total
+        white_r = float(np.count_nonzero((hsv[:, :, 1] < 15) & (hsv[:, :, 2] > 245))) / total
+        return (
+            purple_r >= float(getattr(config, "ZOBO_PROFILE_PURPLE_MIN_RATIO", 0.080))
+            and white_r >= float(getattr(config, "ZOBO_PROFILE_WHITE_MIN_RATIO", 0.035))
+        )
+    except cv2.error as exc:
+        logger.warning(f"Lỗi nhận diện Popup Profile Zobo: {exc}")
+        return False
 
 
 def crop_rel(
@@ -585,8 +651,16 @@ def analyze_zobo_frame(
         obs.arena_tier = detect_arena_tier(frame, "arena")
         obs.lockon_available = (lockon_score >= lockon_thresh) and _is_buff_icon_saturated(lockon_roi)
         obs.enrage_available = (enrage_score >= enrage_thresh) and _is_buff_icon_saturated(enrage_roi)
-        if scan_shaman and obs.arena_tier == "200x":
+        obs.profile_popup_open = detect_profile_popup(frame)
+        if scan_shaman and obs.arena_tier == "200x" and not obs.profile_popup_open:
             obs.shaman = detect_shaman_full(frame, templates)
+        return obs
+
+    # Nếu Popup Profile (bệ phải/trái) che mất cả nút X đáy lẫn nút buff -> vẫn bắt & đóng ngay!
+    if not is_lobby_yellow and detect_profile_popup(frame):
+        obs.screen = "arena"
+        obs.arena_tier = detect_arena_tier(frame, "arena")
+        obs.profile_popup_open = True
         return obs
 
     if is_lobby_yellow:
@@ -637,7 +711,11 @@ def decide_zobo_action(
             return "LOBBY_SWITCH_TO_200X", f"Đang ở Lobby ({obs.arena_tier}) -> Chuyển sang phòng 200×"
         return "LOBBY_START", f"Lobby đúng phòng {target_tier} -> Bấm Bắt Đầu Ngay"
 
-    # 2. Đang ở ARENA — Kiểm tra đúng loại phòng trước khi cho phép làm bất cứ gì
+    # 2. Đang ở ARENA — Nếu lỡ mở Popup Profile người chơi -> đóng ngay lập tức
+    if obs.profile_popup_open:
+        return "DISMISS_PROFILE_POPUP", "Phát hiện Popup Profile người chơi -> Tự đóng ngay"
+
+    # Kiểm tra đúng loại phòng trước khi cho phép làm bất cứ gì
     if obs.arena_tier != target_tier:
         state.reset_arena_tracking()
         return "EXIT_ARENA", f"Sai phòng ({obs.arena_tier} != {target_tier}) -> Thoát ngay về Lobby"
@@ -912,7 +990,20 @@ def run_zobo_loop(
                 log_cb(reason)
                 last_log_reason = reason
 
-            if action == "LOBBY_SWITCH_TO_1X":
+            if action == "DISMISS_PROFILE_POPUP":
+                _tap_point(
+                    eff_click,
+                    adb,
+                    vp,
+                    getattr(config, "ZOBO_PROFILE_DISMISS_X", 0.860),
+                    getattr(config, "ZOBO_PROFILE_DISMISS_Y", 0.340),
+                    desc="Đóng Popup Profile người chơi",
+                    log_cb=log_cb,
+                    fast=True,
+                )
+                _sleep_check(0.25, stop_event)
+
+            elif action == "LOBBY_SWITCH_TO_1X":
                 _tap_point(
                     eff_click,
                     adb,
@@ -1028,9 +1119,10 @@ def run_zobo_loop(
                     state.last_enrage_time = now
                     _sleep_check(0.08, stop_event)
 
-                # Nhấn giữ thẳng vào tâm cụm quái đông nhất (tuyệt đối không bấm Khóa Mục Tiêu)
+                # Nhấn giữ thẳng vào tâm cụm quái đông nhất (đã né 4 bệ người chơi, tuyệt đối không bấm Khóa Mục Tiêu)
+                safe_rx, safe_ry = clamp_away_from_pedestals(target_rx, target_ry)
                 hold_sec = float(getattr(config, "ZOBO_FARM_HOLD_SEC", 0.65))
-                _hold_point(eff_click, adb, vp, target_rx, target_ry, hold_sec, stop_event)
+                _hold_point(eff_click, adb, vp, safe_rx, safe_ry, hold_sec, stop_event)
 
             elif action == "KEEP_FIRING_SHAMAN":
                 _sleep_check(poll_fight, stop_event)

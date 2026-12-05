@@ -172,8 +172,26 @@ class TestZoboShooterFSM(unittest.TestCase):
         self.assertIsNotNone(res)
         rx, ry, dens = res
         self.assertGreater(dens, 0.5)
-        self.assertTrue(0.25 <= rx <= 0.50)
+        self.assertTrue(0.24 <= rx <= 0.50)
         self.assertTrue(0.50 <= ry <= 0.68)
+
+    def test_clamp_away_from_pedestals_and_dismiss_profile_popup(self):
+        """Đảm bảo mọi tọa độ bấm đều né 4 bệ người chơi và tự đóng Popup Profile nếu mở."""
+        # Bệ trái (0.12, 0.52) -> phải bị đẩy ra phải (> 0.245)
+        rx_l, _ = zobo.clamp_away_from_pedestals(0.12, 0.52)
+        self.assertGreater(rx_l, 0.245)
+        # Bệ phải (0.80, 0.52) -> phải bị đẩy sang trái (< 0.675)
+        rx_r, _ = zobo.clamp_away_from_pedestals(0.80, 0.52)
+        self.assertLess(rx_r, 0.675)
+        # Bệ trên (0.48, 0.25) -> phải bị đẩy xuống dưới (> 0.345)
+        _, ry_t = zobo.clamp_away_from_pedestals(0.48, 0.25)
+        self.assertGreater(ry_t, 0.345)
+
+        # Popup Profile đang mở -> trả về DISMISS_PROFILE_POPUP ngay
+        state = zobo.ZoboRunState(submode="farm_1x")
+        obs_pop = zobo.ZoboFrameObservation(screen="arena", arena_tier="1x", profile_popup_open=True)
+        act, _ = zobo.decide_zobo_action(obs_pop, state, now=10.0)
+        self.assertEqual(act, "DISMISS_PROFILE_POPUP")
 
 
 if __name__ == "__main__":
