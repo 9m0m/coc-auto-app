@@ -72,6 +72,7 @@ class ZoboRunState:
     shaman_confirm_count: int = 0
     fight_start_time: float = 0.0
     missing_frames: int = 0
+    missing_since: float = 0.0
     last_shaman_pos: Optional[Tuple[int, int]] = None
     last_shaman_scale: float = 0.78
     last_enrage_time: float = 0.0
@@ -89,6 +90,7 @@ class ZoboRunState:
         self.shaman_confirm_count = 0
         self.fight_start_time = 0.0
         self.missing_frames = 0
+        self.missing_since = 0.0
         self.last_shaman_pos = None
         self.last_shaman_scale = 0.78
 
@@ -529,28 +531,19 @@ def track_shaman_local_roi(
     templates: Dict[str, np.ndarray],
     locked_scale: float,
 ) -> ShamanMatch:
-    """Quét siêu tốc (~3-5ms) trên vùng ROI cục bộ quanh Shaman ở đúng 1 tỉ lệ đã khóa."""
+    """Quét nhanh (~5-8ms) trên vùng ROI cục bộ quanh Shaman (hỗ trợ cả lúc bong bóng đỏ tắt chuyển sang thân đi)."""
     if roi_bgr is None or roi_bgr.size == 0:
         return ShamanMatch()
     shaman_tpl = templates.get("shaman")
     mask_tpl = templates.get("shaman_mask")
-    track_thresh = float(getattr(config, "ZOBO_SHAMAN_TRACK_THRESHOLD", 0.48))
+    track_thresh = float(getattr(config, "ZOBO_SHAMAN_TRACK_THRESHOLD", 0.42))
+    # Quét tỉ lệ đã khóa + 2 tỉ lệ thân Shaman phổ biến để không trượt khi bong bóng đỏ biến mất
+    track_scales = sorted(set([round(locked_scale, 2), 0.48, 0.58]))
 
     best = ShamanMatch()
-    if shaman_tpl is not None and shaman_tpl.size > 0:
-        sc, cx, cy, used_s = match_template_multiscale(roi_bgr, shaman_tpl, [locked_scale])
-        if sc >= track_thresh:
-            best = ShamanMatch(
-                found=True,
-                cx=int(roi_left + cx),
-                cy=int(roi_top + cy),
-                score=sc,
-                scale=used_s,
-                source="local_roi",
-            )
-    if not best.found and mask_tpl is not None and mask_tpl.size > 0:
+    if mask_tpl is not None and mask_tpl.size > 0:
         for cand_tpl in (mask_tpl, cv2.flip(mask_tpl, 1)):
-            sc, cx, cy, used_s = match_template_multiscale(roi_bgr, cand_tpl, [locked_scale])
+            sc, cx, cy, used_s = match_template_multiscale(roi_bgr, cand_tpl, track_scales)
             if sc >= track_thresh and sc > best.score:
                 best = ShamanMatch(
                     found=True,
@@ -560,6 +553,17 @@ def track_shaman_local_roi(
                     scale=used_s,
                     source="local_roi",
                 )
+    if not best.found and shaman_tpl is not None and shaman_tpl.size > 0:
+        sc, cx, cy, used_s = match_template_multiscale(roi_bgr, shaman_tpl, track_scales)
+        if sc >= track_thresh:
+            best = ShamanMatch(
+                found=True,
+                cx=int(roi_left + cx),
+                cy=int(roi_top + cy),
+                score=sc,
+                scale=used_s,
+                source="local_roi",
+            )
     return best
 
 
@@ -776,23 +780,31 @@ def decide_zobo_action(
                 f"Thoát Shaman sau {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) · Hết thời gian tối đa ({state.max_fire_sec:.1f}s)",
             )
 
-        # Lớp ngắt 2: Shaman biến mất / chết / bị KS
+        # Lớp ngắt 2: Shaman biến mất / chết / bị KS (chỉ kích hoạt sau 1.0s đầu và mất dấu liên tục >= 0.75s)
         if obs.shaman.found:
             state.missing_frames = 0
+            state.missing_since = 0.0
             state.last_shaman_pos = (obs.shaman.cx, obs.shaman.cy)
             state.last_shaman_scale = obs.shaman.scale
             return "KEEP_FIRING_SHAMAN", f"Đang bắn Shaman ({elapsed_fire:.2f}s / {state.max_fire_sec:.1f}s)"
 
+        min_grace = float(getattr(config, "ZOBO_MIN_FIGHT_BEFORE_KS_CHECK_SEC", 1.00))
+        if elapsed_fire < min_grace:
+            return "KEEP_FIRING_SHAMAN", f"Đang khóa bắn Shaman ({elapsed_fire:.2f}s)..."
+
         state.missing_frames += 1
+        if state.missing_since <= 0.0:
+            state.missing_since = now
         miss_limit = int(getattr(config, "ZOBO_MISSING_FRAMES_TO_EXIT", 2))
-        if state.missing_frames >= miss_limit:
+        miss_sec = float(getattr(config, "ZOBO_SHAMAN_MISSING_EXIT_SEC", 0.75))
+        if state.missing_frames >= miss_limit and (now - state.missing_since) >= miss_sec:
             est_coins = estimate_zobo_coins_spent(elapsed_fire, state.use_enrage_200x)
             state.reset_arena_tracking()
             return (
                 "EXIT_ARENA",
                 f"Thoát Shaman sau {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) · Shaman chết / bị KS!",
             )
-        return "KEEP_FIRING_SHAMAN", f"Tạm mất dấu Shaman ({state.missing_frames}/{miss_limit} frame)"
+        return "KEEP_FIRING_SHAMAN", f"Tạm mất dấu Shaman ({now - state.missing_since:.2f}s/{miss_sec:.2f}s)"
 
     # 4b. Kiểm tra nếu auto_full hết Lock On -> chuyển mục tiêu về 1× farm trước
     if state.submode == "auto_full" and not obs.lockon_available:
@@ -961,6 +973,7 @@ def run_zobo_loop(
                 )
                 if local_match.found:
                     state.missing_frames = 0
+                    state.missing_since = 0.0
                     state.last_shaman_pos = (local_match.cx, local_match.cy)
                     if _sleep_check(poll_fight, stop_event):
                         break
@@ -975,6 +988,7 @@ def run_zobo_loop(
                 )
                 if full_match.found:
                     state.missing_frames = 0
+                    state.missing_since = 0.0
                     state.last_shaman_pos = (full_match.cx, full_match.cy)
                     state.last_shaman_scale = full_match.scale
                     # Nếu con mới ở xa vị trí cũ -> tap chuyển mục tiêu
@@ -993,9 +1007,18 @@ def run_zobo_loop(
                         break
                     continue
 
+                min_grace = float(getattr(config, "ZOBO_MIN_FIGHT_BEFORE_KS_CHECK_SEC", 1.00))
+                if elapsed_fire < min_grace:
+                    if _sleep_check(poll_fight, stop_event):
+                        break
+                    continue
+
                 state.missing_frames += 1
+                if state.missing_since <= 0.0:
+                    state.missing_since = now
                 miss_limit = int(getattr(config, "ZOBO_MISSING_FRAMES_TO_EXIT", 2))
-                if state.missing_frames >= miss_limit:
+                miss_sec = float(getattr(config, "ZOBO_SHAMAN_MISSING_EXIT_SEC", 0.75))
+                if state.missing_frames >= miss_limit and (now - state.missing_since) >= miss_sec:
                     est_coins = estimate_zobo_coins_spent(elapsed_fire, state.use_enrage_200x)
                     log_cb(
                         f"Thoát Shaman sau {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) · Shaman chết / bị KS!"
@@ -1011,7 +1034,7 @@ def run_zobo_loop(
                         fast=True,
                     )
                     state.reset_arena_tracking()
-                    _sleep_check(float(getattr(config, "ZOBO_EXIT_WAIT_SEC", 0.55)), stop_event)
+                    _sleep_check(float(getattr(config, "ZOBO_EXIT_WAIT_SEC", 1.25)), stop_event)
                     continue
 
                 if _sleep_check(poll_fight, stop_event):

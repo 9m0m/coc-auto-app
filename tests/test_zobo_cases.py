@@ -78,13 +78,18 @@ class TestZoboShooterFSM(unittest.TestCase):
             enrage_available=True,
             shaman=zobo.ShamanMatch(found=False),
         )
-        # Frame mất dấu 1 (tránh chớp đạn) -> tiếp tục
+        # Giây thứ 0.3s (trong 1.0s grace period đầu) -> không thoát nhầm do chớp đạn / tắt bong bóng
+        act_grace, _ = zobo.decide_zobo_action(obs_gone, state, now=50.4)
+        self.assertEqual(act_grace, "KEEP_FIRING_SHAMAN")
+
+        # Giây thứ 2.0 Shaman bị KS biến mất -> mất dấu 0.3s chưa thoát, mất dấu >= 0.75s thoát ngay!
         act_m1, _ = zobo.decide_zobo_action(obs_gone, state, now=52.0)
         self.assertEqual(act_m1, "KEEP_FIRING_SHAMAN")
-        # Frame mất dấu 2 -> thoát ngay lập tức!
-        act_m2, reason_m2 = zobo.decide_zobo_action(obs_gone, state, now=52.05)
-        self.assertEqual(act_m2, "EXIT_ARENA")
-        self.assertIn("KS", reason_m2)
+        act_m2, _ = zobo.decide_zobo_action(obs_gone, state, now=52.35)
+        self.assertEqual(act_m2, "KEEP_FIRING_SHAMAN")
+        act_m3, reason_m3 = zobo.decide_zobo_action(obs_gone, state, now=52.80)
+        self.assertEqual(act_m3, "EXIT_ARENA")
+        self.assertIn("KS", reason_m3)
 
     def test_hunt_200x_hard_cap_7s_exits_even_if_shaman_alive(self):
         """Chạm trần 7.0s (còn 8s Lock On) mà Shaman vẫn sống -> EXIT_ARENA ngay chống lỗ xu."""
