@@ -617,21 +617,24 @@ ZOBO_EXIT_WAIT_SEC: float = 0.55
 ZOBO_UNKNOWN_SCREEN_PAUSE_SEC: float = 3.0
 ZOBO_FARM_TAP_INTERVAL_SEC: float = 0.14
 ZOBO_FARM_HOLD_SEC: float = 0.65
-ZOBO_FARM_FLOOR_REL = (0.245, 0.350, 0.675, 0.665)
+ZOBO_FARM_FLOOR_REL = (0.280, 0.365, 0.640, 0.655)
 ZOBO_FARM_CLUSTER_BLUR_PX: int = 55
-# 4 vùng cấm bấm (bệ đứng 3 người chơi khác + bản thân) để tuyệt đối không mở nhầm Profile
+# 4 vùng cấm bấm (bệ đứng 3 người chơi khác + bản thân, cộng thêm lề an toàn tránh mở Profile)
 ZOBO_PEDESTAL_EXCLUSION_ZONES = [
-    (0.260, 0.140, 0.660, 0.345),  # Bệ trên (Top player)
-    (0.000, 0.425, 0.245, 0.640),  # Bệ trái (Left player)
-    (0.675, 0.425, 1.000, 0.640),  # Bệ phải (Right player)
-    (0.240, 0.685, 0.720, 0.895),  # Bệ dưới (Bản thân)
+    (0.240, 0.130, 0.680, 0.360),  # Bệ trên (Top player)
+    (0.000, 0.410, 0.275, 0.655),  # Bệ trái (Left player + tên)
+    (0.645, 0.410, 1.000, 0.655),  # Bệ phải (Right player + tên)
+    (0.220, 0.670, 0.740, 0.900),  # Bệ dưới (Bản thân)
 ]
-# Nhận diện & đóng tự động Popup Profile người chơi nếu lỡ mở
+# Nhận diện & đóng tự động Popup Profile người chơi / Tooltip hết buff (x0)
 ZOBO_PROFILE_POPUP_ROI_REL = (0.050, 0.280, 0.850, 0.950)
+ZOBO_BUFF_TOOLTIP_ROI_REL = (0.440, 0.460, 0.950, 0.710)
 HSV_ZOBO_PROFILE_PURPLE_LOWER = [115, 90, 180]
 HSV_ZOBO_PROFILE_PURPLE_UPPER = [140, 195, 255]
-ZOBO_PROFILE_PURPLE_MIN_RATIO: float = 0.080
-ZOBO_PROFILE_WHITE_MIN_RATIO: float = 0.035
+ZOBO_PROFILE_PURPLE_MIN_RATIO: float = 0.100
+ZOBO_PROFILE_WHITE_MIN_RATIO: float = 0.045
+ZOBO_BUFF_TOOLTIP_WHITE_MIN_RATIO: float = 0.250
+ZOBO_ENRAGE_EMPTY_COOLDOWN_SEC: float = 45.0
 ZOBO_PROFILE_DISMISS_X: float = 0.860
 ZOBO_PROFILE_DISMISS_Y: float = 0.340
 ZOBO_FARM_ZOBO_MIN_SAT: int = 55

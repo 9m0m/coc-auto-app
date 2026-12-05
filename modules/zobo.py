@@ -74,6 +74,7 @@ class ZoboRunState:
     last_shaman_pos: Optional[Tuple[int, int]] = None
     last_shaman_scale: float = 0.78
     last_enrage_time: float = 0.0
+    enrage_retry_after: float = 0.0
     farm_start_time: float = 0.0
     unknown_since: float = 0.0
     hops_count: int = 0
@@ -238,9 +239,26 @@ def clamp_away_from_pedestals(rel_x: float, rel_y: float) -> Tuple[float, float]
 
 
 def detect_profile_popup(frame: np.ndarray) -> bool:
-    """Nhận diện Popup Profile người chơi (thẻ tím sáng + nền trắng lớn) để tự đóng ngay."""
+    """Nhận diện Popup Profile người chơi (thẻ tím sáng + nền trắng lớn) hoặc Tooltip hết buff (x0) để tự đóng ngay."""
     if frame is None or frame.size == 0:
         return False
+    # 1. Kiểm tra Tooltip hết buff (x0) — khung nền trắng lớn góc giữa-phải
+    tip_roi, _, _ = crop_rel(
+        frame,
+        getattr(config, "ZOBO_BUFF_TOOLTIP_ROI_REL", (0.440, 0.460, 0.950, 0.710)),
+    )
+    if tip_roi is not None and tip_roi.size > 0:
+        try:
+            thsv = cv2.cvtColor(tip_roi, cv2.COLOR_BGR2HSV)
+            t_white = float(
+                np.count_nonzero((thsv[:, :, 1] < 18) & (thsv[:, :, 2] > 240))
+            ) / float(tip_roi.shape[0] * tip_roi.shape[1])
+            if t_white >= float(getattr(config, "ZOBO_BUFF_TOOLTIP_WHITE_MIN_RATIO", 0.250)):
+                return True
+        except cv2.error as exc:
+            logger.warning(f"Lỗi nhận diện Tooltip hết buff Zobo: {exc}")
+
+    # 2. Kiểm tra Popup Profile người chơi (thẻ tím sáng + nền trắng lớn)
     roi, _, _ = crop_rel(
         frame,
         getattr(config, "ZOBO_PROFILE_POPUP_ROI_REL", (0.050, 0.280, 0.850, 0.950)),
@@ -258,8 +276,8 @@ def detect_profile_popup(frame: np.ndarray) -> bool:
         purple_r = float(np.count_nonzero(purple_mask)) / total
         white_r = float(np.count_nonzero((hsv[:, :, 1] < 15) & (hsv[:, :, 2] > 245))) / total
         return (
-            purple_r >= float(getattr(config, "ZOBO_PROFILE_PURPLE_MIN_RATIO", 0.080))
-            and white_r >= float(getattr(config, "ZOBO_PROFILE_WHITE_MIN_RATIO", 0.035))
+            purple_r >= float(getattr(config, "ZOBO_PROFILE_PURPLE_MIN_RATIO", 0.100))
+            and white_r >= float(getattr(config, "ZOBO_PROFILE_WHITE_MIN_RATIO", 0.045))
         )
     except cv2.error as exc:
         logger.warning(f"Lỗi nhận diện Popup Profile Zobo: {exc}")
@@ -991,13 +1009,18 @@ def run_zobo_loop(
                 last_log_reason = reason
 
             if action == "DISMISS_PROFILE_POPUP":
+                # Nếu popup xuất hiện ngay sau khi bấm Cuồng Nộ -> tức là Cuồng Nộ đã hết (x0), nghỉ 45s mới thử lại
+                if state.last_enrage_time > 0.0 and (now - state.last_enrage_time) <= 2.0:
+                    empty_cd = float(getattr(config, "ZOBO_ENRAGE_EMPTY_COOLDOWN_SEC", 45.0))
+                    state.enrage_retry_after = now + empty_cd
+                    log_cb(f"Cuồng Nộ đã hết (x0) -> Đóng thông báo & tạm nghỉ bấm Cuồng Nộ {int(empty_cd)}s")
                 _tap_point(
                     eff_click,
                     adb,
                     vp,
                     getattr(config, "ZOBO_PROFILE_DISMISS_X", 0.860),
                     getattr(config, "ZOBO_PROFILE_DISMISS_Y", 0.340),
-                    desc="Đóng Popup Profile người chơi",
+                    desc="Đóng Popup / Tooltip",
                     log_cb=log_cb,
                     fast=True,
                 )
@@ -1105,6 +1128,7 @@ def run_zobo_loop(
                 if (
                     getattr(config, "ZOBO_USE_ENRAGE_IN_1X", True)
                     and obs.enrage_available
+                    and now >= state.enrage_retry_after
                     and (now - state.last_enrage_time) >= enrage_cd
                 ):
                     _tap_point(
