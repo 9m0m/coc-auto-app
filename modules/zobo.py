@@ -363,11 +363,20 @@ def match_template_multiscale(
     return best_score, best_cx, best_cy, best_scale
 
 
+def _zobo_vp_scale(frame_width: int) -> float:
+    """Tính hệ số phóng đại theo chiều rộng viewport so với chuẩn 484px (hỗ trợ cả màn 2K/4K như VP 940x1550)."""
+    ref_w = float(getattr(config, "ZOBO_REF_VIEWPORT_WIDTH", 484.0))
+    if ref_w <= 1.0 or frame_width <= 0:
+        return 1.0
+    return max(0.55, min(3.0, float(frame_width) / ref_w))
+
+
 def detect_lobby_arrow(frame: np.ndarray, side: str) -> Optional[Tuple[float, float]]:
-    """Tự động tìm tâm nút mũi tên chuyển phòng (< hoặc >) ở Lobby để bấm chuẩn trên mọi tỉ lệ giả lập."""
+    """Tự động tìm tâm nút mũi tên chuyển phòng (< hoặc >) ở Lobby để bấm chuẩn trên mọi tỉ lệ & độ phân giải."""
     if frame is None or frame.size == 0:
         return None
     fh, fw = frame.shape[:2]
+    vp_s = _zobo_vp_scale(fw)
     rel = (
         getattr(config, "ZOBO_LOBBY_LEFT_ARROW_ROI_REL", (0.030, 0.545, 0.220, 0.650))
         if side == "left"
@@ -380,8 +389,11 @@ def detect_lobby_arrow(frame: np.ndarray, side: str) -> Optional[Tuple[float, fl
         hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
         white = ((hsv[:, :, 1] < 30) & (hsv[:, :, 2] > 230)).astype(np.uint8)
         num_l, _, stats, centroids = cv2.connectedComponentsWithStats(white)
-        min_area = int(getattr(config, "ZOBO_LOBBY_ARROW_MIN_AREA", 80))
-        max_area = int(getattr(config, "ZOBO_LOBBY_ARROW_MAX_AREA", 1800))
+        area_scale = vp_s * vp_s
+        min_area = int(getattr(config, "ZOBO_LOBBY_ARROW_MIN_AREA", 80) * area_scale)
+        max_area = int(getattr(config, "ZOBO_LOBBY_ARROW_MAX_AREA", 1800) * area_scale)
+        min_bw, max_bw = max(5, int(8 * vp_s)), int(70 * vp_s)
+        min_bh, max_bh = max(8, int(12 * vp_s)), int(80 * vp_s)
         best_pos: Optional[Tuple[float, float]] = None
         best_area = 0
         for idx in range(1, num_l):
@@ -390,8 +402,8 @@ def detect_lobby_arrow(frame: np.ndarray, side: str) -> Optional[Tuple[float, fl
             bh = int(stats[idx, cv2.CC_STAT_HEIGHT])
             if (
                 min_area <= area <= max_area
-                and 8 <= bw <= 70
-                and 12 <= bh <= 80
+                and min_bw <= bw <= max_bw
+                and min_bh <= bh <= max_bh
                 and 0.35 <= (float(bw) / float(max(1, bh))) <= 1.25
             ):
                 if area > best_area:
@@ -408,7 +420,7 @@ def detect_lobby_arrow(frame: np.ndarray, side: str) -> Optional[Tuple[float, fl
 def detect_arena_tier(frame: np.ndarray, screen: str) -> str:
     """
     Phân biệt phòng 1× hay 200×:
-    - Ở Lobby: đếm vị trí tương đối của chấm vàng trên hàng chấm chọn phòng (chống lệch tỉ lệ/DPI/toolbar),
+    - Ở Lobby: đếm vị trí tương đối của chấm vàng trên hàng chấm chọn phòng (tự scale theo VP 484px..1080px),
       chấm #0 (left=0) là 1×, chấm #7 (left=7) là 200×.
     - Ở Arena: kiểm tra màu HSV của nhãn hệ số ở góc trên.
     """
@@ -416,6 +428,7 @@ def detect_arena_tier(frame: np.ndarray, screen: str) -> str:
         return "other"
 
     if screen == "lobby":
+        vp_s = _zobo_vp_scale(frame.shape[1])
         dots_crop, _, _ = crop_rel(
             frame,
             getattr(config, "ZOBO_LOBBY_DOTS_REL", (0.180, 0.635, 0.820, 0.705)),
@@ -434,20 +447,28 @@ def detect_arena_tier(frame: np.ndarray, screen: str) -> str:
                     yx = float(np.mean(xs))
                     yy = float(np.mean(ys))
                     ch = dots_crop.shape[0]
-                    by1 = max(0, int(yy - 18))
-                    by2 = min(ch, int(yy + 18))
+                    band_half = max(14, int(18 * vp_s))
+                    by1 = max(0, int(yy - band_half))
+                    by2 = min(ch, int(yy + band_half))
                     dark_max = int(getattr(config, "ZOBO_LOBBY_DOT_DARK_VAL_MAX", 70))
                     dark = (hsv[by1:by2, :, 2] < dark_max).astype(np.uint8)
                     num_l, _, stats, centroids = cv2.connectedComponentsWithStats(dark)
+                    area_s = vp_s * vp_s
+                    min_d_area, max_d_area = max(15, int(20 * area_s)), int(1400 * area_s)
+                    min_d_bw, max_d_bw = max(5, int(6 * vp_s)), int(38 * vp_s)
                     dot_xs: List[float] = []
                     for idx in range(1, num_l):
                         area = int(stats[idx, cv2.CC_STAT_AREA])
                         bw = int(stats[idx, cv2.CC_STAT_WIDTH])
                         bh = int(stats[idx, cv2.CC_STAT_HEIGHT])
-                        if 20 <= area <= 1200 and 0.55 <= (float(bw) / float(max(1, bh))) <= 1.75 and 6 <= bw <= 35:
+                        if (
+                            min_d_area <= area <= max_d_area
+                            and 0.55 <= (float(bw) / float(max(1, bh))) <= 1.75
+                            and min_d_bw <= bw <= max_d_bw
+                        ):
                             dot_xs.append(float(centroids[idx][0]))
                     dot_xs.sort()
-                    merge_px = float(getattr(config, "ZOBO_LOBBY_DOT_MERGE_PX", 10.0))
+                    merge_px = float(getattr(config, "ZOBO_LOBBY_DOT_MERGE_PX", 10.0)) * vp_s
                     merged: List[float] = []
                     for dx in dot_xs:
                         if not merged or abs(dx - merged[-1]) > merge_px:
@@ -553,10 +574,12 @@ def detect_shaman_full(
     if scan_crop is None or scan_crop.size == 0:
         return ShamanMatch()
 
+    vp_s = _zobo_vp_scale(frame.shape[1])
+
     # Detector A: Full Shaman icon / red spawn alert bubble
     shaman_tpl = templates.get("shaman")
     bubble_thresh = float(getattr(config, "ZOBO_SHAMAN_BUBBLE_THRESHOLD", 0.52))
-    scales_a = list(getattr(config, "ZOBO_SHAMAN_SCALES", [0.50, 0.62, 0.76, 0.90, 1.06]))
+    scales_a = [s * vp_s for s in getattr(config, "ZOBO_SHAMAN_SCALES", [0.50, 0.62, 0.76, 0.90, 1.06])]
     best_raw_score = 0.0
     if shaman_tpl is not None and shaman_tpl.size > 0:
         sc_a, cx_a, cy_a, best_s = match_template_multiscale(scan_crop, shaman_tpl, scales_a)
@@ -574,7 +597,7 @@ def detect_shaman_full(
     # Detector B: Tight wooden mask (normal + horizontal flip) + green AND purple body color guard
     mask_tpl = templates.get("shaman_mask")
     sprite_thresh = float(getattr(config, "ZOBO_SHAMAN_SPRITE_THRESHOLD", 0.58))
-    scales_b = list(getattr(config, "ZOBO_SHAMAN_SPRITE_SCALES", [0.48, 0.58, 0.70, 0.84]))
+    scales_b = [s * vp_s for s in getattr(config, "ZOBO_SHAMAN_SPRITE_SCALES", [0.48, 0.58, 0.70, 0.84])]
     if mask_tpl is not None and mask_tpl.size > 0:
         candidates: List[Tuple[str, np.ndarray]] = [
             ("sprite", mask_tpl),
@@ -643,6 +666,7 @@ def track_shaman_local_roi(
     roi_top: int,
     templates: Dict[str, np.ndarray],
     locked_scale: float,
+    vp_scale: float = 1.0,
 ) -> ShamanMatch:
     """Quét nhanh (~5-8ms) trên vùng ROI cục bộ quanh Shaman (hỗ trợ cả lúc Shaman nháy đỏ dính đạn)."""
     if roi_bgr is None or roi_bgr.size == 0:
@@ -650,8 +674,8 @@ def track_shaman_local_roi(
     shaman_tpl = templates.get("shaman")
     mask_tpl = templates.get("shaman_mask")
     track_thresh = float(getattr(config, "ZOBO_SHAMAN_TRACK_THRESHOLD", 0.52))
-    # Quét tỉ lệ đã khóa + 2 tỉ lệ thân Shaman phổ biến để không trượt khi bong bóng đỏ biến mất
-    track_scales = sorted(set([round(locked_scale, 2), 0.48, 0.58]))
+    # Quét tỉ lệ đã khóa + 2 tỉ lệ thân Shaman phổ biến (tự scale theo VP) để không trượt khi bong bóng đỏ biến mất
+    track_scales = sorted(set([round(locked_scale, 2), round(0.48 * vp_scale, 2), round(0.58 * vp_scale, 2)]))
 
     best = ShamanMatch()
     if mask_tpl is not None and mask_tpl.size > 0:
@@ -763,7 +787,8 @@ def analyze_zobo_frame(
     if frame is None or frame.size == 0:
         return obs
 
-    buff_scales = list(getattr(config, "ZOBO_BUFF_SCALES", [0.55, 0.66, 0.78, 0.92, 1.08]))
+    vp_s = _zobo_vp_scale(frame.shape[1])
+    buff_scales = [s * vp_s for s in getattr(config, "ZOBO_BUFF_SCALES", [0.55, 0.66, 0.78, 0.92, 1.08])]
     lockon_roi, _, _ = crop_rel(frame, getattr(config, "ZOBO_LOCKON_ROI_REL", (0.810, 0.765, 0.990, 0.895)))
     enrage_roi, _, _ = crop_rel(frame, getattr(config, "ZOBO_ENRAGE_ROI_REL", (0.810, 0.660, 0.990, 0.790)))
 
@@ -1092,11 +1117,13 @@ def run_zobo_loop(
                     _sleep_check(float(getattr(config, "ZOBO_EXIT_WAIT_SEC", 0.55)), stop_event)
                     continue
 
+                vp_s = _zobo_vp_scale(vw)
+                eff_local_half = max(60, int(local_half * vp_s))
                 lx, ly = state.last_shaman_pos
-                rx1 = max(0, lx - local_half)
-                ry1 = max(0, ly - local_half)
-                rx2 = min(vw, lx + local_half)
-                ry2 = min(vh, ly + local_half)
+                rx1 = max(0, lx - eff_local_half)
+                ry1 = max(0, ly - eff_local_half)
+                rx2 = min(vw, lx + eff_local_half)
+                ry2 = min(vh, ly + eff_local_half)
                 roi_reg = {
                     "left": int(vx + rx1),
                     "top": int(vy + ry1),
@@ -1105,7 +1132,7 @@ def run_zobo_loop(
                 }
                 roi_bgr = safe_grab(sct, roi_reg)
                 local_match = track_shaman_local_roi(
-                    roi_bgr, rx1, ry1, templates, state.last_shaman_scale
+                    roi_bgr, rx1, ry1, templates, state.last_shaman_scale, vp_scale=vp_s
                 )
                 if local_match.found:
                     state.missing_frames = 0
