@@ -215,7 +215,7 @@ class AutoApp(ctk.CTk):
             "Lv.5 (+8 · 14M Bạc)": 8,
         }
         self.zobo_submode: str = "farm_1x"
-        self.zobo_max_fire_sec: float = float(getattr(config, "ZOBO_DEFAULT_MAX_FIRE_SEC", 12.0))
+        self.zobo_max_fire_sec: float = float(getattr(config, "ZOBO_DEFAULT_MAX_FIRE_SEC", 8.0))
         self.zobo_use_enrage: bool = True
         self._zobo_submode_map: Dict[str, str] = {
             "Farm Buff 1×": "farm_1x",
@@ -223,8 +223,8 @@ class AutoApp(ctk.CTk):
             "Test 200× (0 xu)": "dry_run",
         }
         self._zobo_fire_sec_map: Dict[str, float] = {
-            "8s (~5.5K xu · Tiết kiệm)": 8.0,
-            "12s (Còn 8s · ~8.2K xu · Mặc định)": 12.0,
+            "8s (~5.5K xu · Mặc định)": 8.0,
+            "12s (Còn 8s · ~8.2K xu)": 12.0,
             "14.5s (~10K xu · Chỉ Lock On)": 14.5,
         }
         self.selected_hotkey: str = getattr(config, "DEFAULT_HOTKEY", "F8")
@@ -784,7 +784,7 @@ class AutoApp(ctk.CTk):
             dynamic_resizing=False,
             command=self._on_zobo_fire_changed,
         )
-        self.opt_zobo_fire.set("12s (Còn 8s · ~8.2K xu · Mặc định)")
+        self.opt_zobo_fire.set("8s (~5.5K xu · Mặc định)")
         self.opt_zobo_fire.pack(side="left", fill="x", expand=True)
 
         self.row_zobo_enrage, self.btn_zobo_enrage_on, self.btn_zobo_enrage_off = self._make_segmented_row(
@@ -875,7 +875,9 @@ class AutoApp(ctk.CTk):
     def _on_zobo_fire_changed(self, label: str) -> None:
         if self.is_running:
             return
-        self.zobo_max_fire_sec = float(self._zobo_fire_sec_map.get(label, 7.0))
+        self.zobo_max_fire_sec = float(
+            self._zobo_fire_sec_map.get(label, getattr(config, "ZOBO_DEFAULT_MAX_FIRE_SEC", 8.0))
+        )
         self.log(f"Zobo: Bắn tối đa -> {self.zobo_max_fire_sec:.1f}s")
         self._update_mode_hint()
 
