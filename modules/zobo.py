@@ -49,6 +49,8 @@ class ZoboFrameObservation:
     enrage_score: float = 0.0
     lockon_available: bool = False
     enrage_available: bool = False
+    lockon_pos: Optional[Tuple[float, float]] = None
+    enrage_pos: Optional[Tuple[float, float]] = None
     profile_popup_open: bool = False
     shaman: ShamanMatch = None  # type: ignore
 
@@ -787,21 +789,26 @@ def analyze_zobo_frame(
     if frame is None or frame.size == 0:
         return obs
 
-    vp_s = _zobo_vp_scale(frame.shape[1])
+    fh, fw = frame.shape[:2]
+    vp_s = _zobo_vp_scale(fw)
     buff_scales = [s * vp_s for s in getattr(config, "ZOBO_BUFF_SCALES", [0.55, 0.66, 0.78, 0.92, 1.08])]
-    lockon_roi, _, _ = crop_rel(frame, getattr(config, "ZOBO_LOCKON_ROI_REL", (0.810, 0.765, 0.990, 0.895)))
-    enrage_roi, _, _ = crop_rel(frame, getattr(config, "ZOBO_ENRAGE_ROI_REL", (0.810, 0.660, 0.990, 0.790)))
+    lockon_roi, lx_off, ly_off = crop_rel(frame, getattr(config, "ZOBO_LOCKON_ROI_REL", (0.810, 0.765, 0.990, 0.895)))
+    enrage_roi, ex_off, ey_off = crop_rel(frame, getattr(config, "ZOBO_ENRAGE_ROI_REL", (0.810, 0.660, 0.990, 0.790)))
 
     lockon_tpl = templates.get("lockon")
     enrage_tpl = templates.get("enrage")
 
-    lockon_score, _, _, _ = match_template_multiscale(lockon_roi, lockon_tpl, buff_scales)
-    enrage_score, _, _, _ = match_template_multiscale(enrage_roi, enrage_tpl, buff_scales)
+    lockon_score, lcx, lcy, _ = match_template_multiscale(lockon_roi, lockon_tpl, buff_scales)
+    enrage_score, ecx, ecy, _ = match_template_multiscale(enrage_roi, enrage_tpl, buff_scales)
     obs.lockon_score = lockon_score
     obs.enrage_score = enrage_score
 
     lockon_thresh = float(getattr(config, "ZOBO_LOCKON_MATCH_THRESHOLD", 0.56))
     enrage_thresh = float(getattr(config, "ZOBO_ENRAGE_MATCH_THRESHOLD", 0.52))
+    if lockon_score >= lockon_thresh and fw > 0 and fh > 0:
+        obs.lockon_pos = (float(lx_off + lcx) / float(fw), float(ly_off + lcy) / float(fh))
+    if enrage_score >= enrage_thresh and fw > 0 and fh > 0:
+        obs.enrage_pos = (float(ex_off + ecx) / float(fw), float(ey_off + ecy) / float(fh))
 
     # 1. Kiểm tra nút vàng lớn "Bắt Đầu Ngay" ở đáy Lobby trước để tránh nhầm
     start_crop, _, _ = crop_rel(
@@ -1292,31 +1299,37 @@ def run_zobo_loop(
                         break
 
             elif action == "ACTIVATE_AND_FIRE_SHAMAN":
-                # Bấm Cuồng Nộ trước (nếu bật) rồi bấm Khóa Mục Tiêu + Tap thẳng vào Shaman
-                if state.use_enrage_200x and obs.enrage_available:
+                # Bấm Cuồng Nộ trước (nếu người dùng bật) rồi bấm Khóa Mục Tiêu + Tap thẳng vào Shaman
+                # Dùng tâm icon thực tế đã nhận diện & giữ tap đủ lâu (fast=False, trễ 0.15s) để game không nuốt nút
+                buff_delay = float(getattr(config, "ZOBO_BUFF_TAP_DELAY_SEC", 0.15))
+                if state.use_enrage_200x:
+                    ex_rel = obs.enrage_pos[0] if obs.enrage_pos is not None else float(getattr(config, "ZOBO_ENRAGE_BTN_X", 0.905))
+                    ey_rel = obs.enrage_pos[1] if obs.enrage_pos is not None else float(getattr(config, "ZOBO_ENRAGE_BTN_Y", 0.725))
                     _tap_point(
                         eff_click,
                         adb,
                         vp,
-                        getattr(config, "ZOBO_ENRAGE_BTN_X", 0.905),
-                        getattr(config, "ZOBO_ENRAGE_BTN_Y", 0.725),
+                        ex_rel,
+                        ey_rel,
                         desc="Bật Cuồng Nộ (200×)",
                         log_cb=log_cb,
-                        fast=True,
+                        fast=False,
                     )
-                    _sleep_check(0.06, stop_event)
+                    _sleep_check(buff_delay, stop_event)
 
+                lx_rel = obs.lockon_pos[0] if obs.lockon_pos is not None else float(getattr(config, "ZOBO_LOCKON_BTN_X", 0.905))
+                ly_rel = obs.lockon_pos[1] if obs.lockon_pos is not None else float(getattr(config, "ZOBO_LOCKON_BTN_Y", 0.830))
                 _tap_point(
                     eff_click,
                     adb,
                     vp,
-                    getattr(config, "ZOBO_LOCKON_BTN_X", 0.905),
-                    getattr(config, "ZOBO_LOCKON_BTN_Y", 0.830),
+                    lx_rel,
+                    ly_rel,
                     desc="Bật Khóa Mục Tiêu (200×)",
                     log_cb=log_cb,
-                    fast=True,
+                    fast=False,
                 )
-                _sleep_check(0.06, stop_event)
+                _sleep_check(buff_delay, stop_event)
                 if state.last_shaman_pos is not None:
                     _tap_pixel(
                         eff_click,
