@@ -530,6 +530,40 @@ def detect_shaman_full(
     return ShamanMatch(found=False, score=best_raw_score, source="none")
 
 
+def _check_hitflash_red_guard(
+    bgr_img: np.ndarray,
+    cx: int,
+    cy: int,
+    radius: int,
+) -> bool:
+    """Xác nhận vùng khớp đang nháy đỏ chói do dính đạn (hit-flash), tránh nhầm sàn xám khi Shaman đã chết."""
+    if bgr_img is None or bgr_img.size == 0:
+        return False
+    fh, fw = bgr_img.shape[:2]
+    x1 = max(0, cx - radius)
+    y1 = max(0, cy - radius)
+    x2 = min(fw, cx + radius)
+    y2 = min(fh, cy + radius)
+    if x2 <= x1 or y2 <= y1:
+        return False
+    patch = bgr_img[y1:y2, x1:x2]
+    try:
+        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+        min_sat = int(getattr(config, "ZOBO_SHAMAN_HITFLASH_RED_MIN_SAT", 170))
+        min_val = int(getattr(config, "ZOBO_SHAMAN_HITFLASH_RED_MIN_VAL", 130))
+        red_mask = (
+            ((hsv[:, :, 0] <= 10) | (hsv[:, :, 0] >= 170))
+            & (hsv[:, :, 1] >= min_sat)
+            & (hsv[:, :, 2] >= min_val)
+        )
+        red_ratio = float(np.count_nonzero(red_mask)) / float(red_mask.size)
+        min_red = float(getattr(config, "ZOBO_SHAMAN_HITFLASH_RED_MIN_RATIO", 0.12))
+        return red_ratio >= min_red
+    except cv2.error as exc:
+        logger.warning(f"Lỗi kiểm tra hit-flash đỏ Shaman: {exc}")
+        return False
+
+
 def track_shaman_local_roi(
     roi_bgr: Optional[np.ndarray],
     roi_left: int,
@@ -537,7 +571,7 @@ def track_shaman_local_roi(
     templates: Dict[str, np.ndarray],
     locked_scale: float,
 ) -> ShamanMatch:
-    """Quét nhanh (~5-8ms) trên vùng ROI cục bộ quanh Shaman (chống nhiễu nền để thoát ngay khi bị KS)."""
+    """Quét nhanh (~5-8ms) trên vùng ROI cục bộ quanh Shaman (hỗ trợ cả lúc Shaman nháy đỏ dính đạn)."""
     if roi_bgr is None or roi_bgr.size == 0:
         return ShamanMatch()
     shaman_tpl = templates.get("shaman")
@@ -572,6 +606,27 @@ def track_shaman_local_roi(
                 scale=used_s,
                 source="local_roi",
             )
+    # Fallback theo kênh đỏ (R-channel) cho trạng thái Boss nháy đỏ rực khi đang bị bắn liên tục
+    if not best.found and mask_tpl is not None and mask_tpl.size > 0 and roi_bgr.ndim == 3:
+        hitflash_thresh = float(getattr(config, "ZOBO_SHAMAN_HITFLASH_TRACK_THRESHOLD", 0.62))
+        try:
+            roi_red = roi_bgr[:, :, 2]
+            mask_gray = cv2.cvtColor(mask_tpl, cv2.COLOR_BGR2GRAY)
+            for cand_gray in (mask_gray, cv2.flip(mask_gray, 1)):
+                sc, cx, cy, used_s = match_template_multiscale(roi_red, cand_gray, track_scales)
+                if sc >= hitflash_thresh and sc > best.score:
+                    guard_r = max(24, int(mask_tpl.shape[1] * used_s * 1.25))
+                    if _check_hitflash_red_guard(roi_bgr, cx, cy, guard_r):
+                        best = ShamanMatch(
+                            found=True,
+                            cx=int(roi_left + cx),
+                            cy=int(roi_top + cy),
+                            score=sc,
+                            scale=used_s,
+                            source="local_roi_hitflash",
+                        )
+        except cv2.error as exc:
+            logger.warning(f"Lỗi bám dấu hit-flash Shaman: {exc}")
     return best
 
 

@@ -82,12 +82,12 @@ class TestZoboShooterFSM(unittest.TestCase):
         act_grace, _ = zobo.decide_zobo_action(obs_gone, state, now=50.4)
         self.assertEqual(act_grace, "KEEP_FIRING_SHAMAN")
 
-        # Giây thứ 2.0 Shaman bị KS biến mất -> mất dấu 0.3s chưa thoát, mất dấu >= 0.75s thoát ngay!
+        # Giây thứ 2.0 Shaman bị KS biến mất -> mất dấu 0.35s chưa thoát, mất dấu >= 0.95s thoát ngay!
         act_m1, _ = zobo.decide_zobo_action(obs_gone, state, now=52.0)
         self.assertEqual(act_m1, "KEEP_FIRING_SHAMAN")
         act_m2, _ = zobo.decide_zobo_action(obs_gone, state, now=52.35)
         self.assertEqual(act_m2, "KEEP_FIRING_SHAMAN")
-        act_m3, reason_m3 = zobo.decide_zobo_action(obs_gone, state, now=52.80)
+        act_m3, reason_m3 = zobo.decide_zobo_action(obs_gone, state, now=53.00)
         self.assertEqual(act_m3, "EXIT_ARENA")
         self.assertIn("KS", reason_m3)
 
@@ -206,6 +206,30 @@ class TestZoboShooterFSM(unittest.TestCase):
         self.assertAlmostEqual(est_7s, 4800, delta=50)
         est_14_5s = zobo.estimate_zobo_coins_spent(14.5, use_enrage=False)
         self.assertAlmostEqual(est_14_5s, 10000, delta=150)
+
+    def test_track_shaman_local_roi_survives_red_hitflash(self):
+        """Shaman đang nháy đỏ chói khi dính đạn vẫn bám dấu được, còn sàn trống trả về False."""
+        import cv2
+
+        tpls = assets.get_zobo_templates()
+        mask_tpl = tpls["shaman_mask"]
+        lum = cv2.cvtColor(mask_tpl, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+        flashed = np.zeros_like(mask_tpl)
+        flashed[:, :, 0] = np.clip(lum * 15.0, 0, 255).astype(np.uint8)
+        flashed[:, :, 1] = np.clip(lum * 12.0, 0, 255).astype(np.uint8)
+        flashed[:, :, 2] = np.clip(lum * 255.0, 0, 255).astype(np.uint8)
+
+        sw = max(5, int(mask_tpl.shape[1] * 0.58))
+        sh = max(5, int(mask_tpl.shape[0] * 0.58))
+        canvas = np.full((200, 200, 3), (195, 190, 200), dtype=np.uint8)
+        canvas[70 : 70 + sh, 70 : 70 + sw] = cv2.resize(flashed, (sw, sh), interpolation=cv2.INTER_AREA)
+
+        hit_res = zobo.track_shaman_local_roi(canvas, 100, 200, tpls, 0.58)
+        self.assertTrue(hit_res.found)
+
+        empty_canvas = np.full((200, 200, 3), (195, 190, 200), dtype=np.uint8)
+        empty_res = zobo.track_shaman_local_roi(empty_canvas, 100, 200, tpls, 0.58)
+        self.assertFalse(empty_res.found)
 
 
 if __name__ == "__main__":
