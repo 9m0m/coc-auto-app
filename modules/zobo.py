@@ -145,6 +145,42 @@ def _tap_point(
         adb.tap(ax, ay)
 
 
+def _hold_point(
+    click_mode: str,
+    adb: ADBManager,
+    vp: Tuple[int, int, int, int],
+    rel_x: float,
+    rel_y: float,
+    hold_sec: float,
+    stop_event: threading.Event,
+) -> None:
+    """Nhấn giữ liên tục tại tọa độ tỉ lệ (rel_x, rel_y) để bắn mượt ở 1× (tự nhả ngay khi bấm Dừng)."""
+    vx, vy, vw, vh = vp
+    rx = max(0.0, min(1.0, float(rel_x)))
+    ry = max(0.0, min(1.0, float(rel_y)))
+    sx = int(vx + vw * rx)
+    sy = int(vy + vh * ry)
+    duration = max(0.2, float(hold_sec))
+
+    if click_mode == "mouse" and user32 is not None:
+        user32.SetCursorPos(int(sx), int(sy))
+        user32.mouse_event(0x0002, 0, 0, 0, 0)  # LEFTDOWN
+        try:
+            deadline = time.time() + duration
+            while time.time() < deadline:
+                if stop_event.is_set():
+                    break
+                time.sleep(0.03)
+        finally:
+            user32.mouse_event(0x0004, 0, 0, 0, 0)  # Luôn nhả chuột an toàn
+        return
+
+    if adb is not None and adb.active_serial:
+        screen_sz = adb.screen_size or (720, 1280)
+        ax, ay = screen_to_android(sx, sy, vp, screen_sz)
+        adb.swipe(ax, ay, ax, ay, duration_ms=int(duration * 1000))
+
+
 def _tap_pixel(
     click_mode: str,
     adb: ADBManager,
@@ -469,17 +505,7 @@ def analyze_zobo_frame(
     lockon_thresh = float(getattr(config, "ZOBO_LOCKON_MATCH_THRESHOLD", 0.56))
     enrage_thresh = float(getattr(config, "ZOBO_ENRAGE_MATCH_THRESHOLD", 0.52))
 
-    # 1. Xác định Arena vs Lobby
-    if lockon_score >= lockon_thresh or enrage_score >= enrage_thresh:
-        obs.screen = "arena"
-        obs.arena_tier = detect_arena_tier(frame, "arena")
-        obs.lockon_available = (lockon_score >= lockon_thresh) and _is_buff_icon_saturated(lockon_roi)
-        obs.enrage_available = (enrage_score >= enrage_thresh) and _is_buff_icon_saturated(enrage_roi)
-        if scan_shaman and obs.arena_tier == "200x":
-            obs.shaman = detect_shaman_full(frame, templates)
-        return obs
-
-    # 2. Kiểm tra nút vàng lớn "Bắt Đầu Ngay" ở đáy Lobby
+    # 1. Kiểm tra nút vàng lớn "Bắt Đầu Ngay" ở đáy Lobby trước để tránh nhầm
     start_crop, _, _ = crop_rel(
         frame,
         getattr(config, "ZOBO_LOBBY_START_BTN_REL", (0.200, 0.900, 0.880, 0.985)),
@@ -489,7 +515,44 @@ def analyze_zobo_frame(
         getattr(config, "HSV_ZOBO_LOBBY_YELLOW_LOWER", [18, 130, 170]),
         getattr(config, "HSV_ZOBO_LOBBY_YELLOW_UPPER", [36, 255, 255]),
     )
-    if yellow_ratio >= float(getattr(config, "ZOBO_LOBBY_YELLOW_MIN_RATIO", 0.35)):
+    is_lobby_yellow = yellow_ratio >= float(getattr(config, "ZOBO_LOBBY_YELLOW_MIN_RATIO", 0.35))
+
+    # 2. Xác định Arena (khớp icon Buff HOẶC khớp thanh đáy tối có nút X trắng + nhãn phòng góc trên
+    #    để không bị mất nhận diện khi cả 2 buff đang đếm ngược ⏳ 00:15)
+    is_arena_by_buff = lockon_score >= lockon_thresh or enrage_score >= enrage_thresh
+    is_arena_by_hud = False
+    if not is_arena_by_buff and not is_lobby_yellow:
+        x_crop, _, _ = crop_rel(
+            frame,
+            getattr(config, "ZOBO_ARENA_X_ROI_REL", (0.420, 0.910, 0.580, 0.985)),
+        )
+        if x_crop is not None and x_crop.size > 0:
+            try:
+                xhsv = cv2.cvtColor(x_crop, cv2.COLOR_BGR2HSV)
+                total_px = float(x_crop.shape[0] * x_crop.shape[1])
+                dark_r = float(np.count_nonzero(xhsv[:, :, 2] < 70)) / total_px
+                white_r = float(
+                    np.count_nonzero((xhsv[:, :, 1] < 45) & (xhsv[:, :, 2] > 195))
+                ) / total_px
+                if (
+                    dark_r >= float(getattr(config, "ZOBO_ARENA_X_DARK_MIN_RATIO", 0.55))
+                    and white_r >= float(getattr(config, "ZOBO_ARENA_X_WHITE_MIN_RATIO", 0.03))
+                    and detect_arena_tier(frame, "arena") in ("1x", "200x")
+                ):
+                    is_arena_by_hud = True
+            except cv2.error as exc:
+                logger.warning(f"Lỗi kiểm tra nút X đáy Arena Zobo: {exc}")
+
+    if is_arena_by_buff or is_arena_by_hud:
+        obs.screen = "arena"
+        obs.arena_tier = detect_arena_tier(frame, "arena")
+        obs.lockon_available = (lockon_score >= lockon_thresh) and _is_buff_icon_saturated(lockon_roi)
+        obs.enrage_available = (enrage_score >= enrage_thresh) and _is_buff_icon_saturated(enrage_roi)
+        if scan_shaman and obs.arena_tier == "200x":
+            obs.shaman = detect_shaman_full(frame, templates)
+        return obs
+
+    if is_lobby_yellow:
         obs.screen = "lobby"
         obs.arena_tier = detect_arena_tier(frame, "lobby")
         return obs
@@ -921,11 +984,11 @@ def run_zobo_loop(
                     state.last_enrage_time = now
                     _sleep_check(0.08, stop_event)
 
-                # Bắn liên tục vào vùng giữa sân 1× (tuyệt đối không bấm Khóa Mục Tiêu)
-                shoot_x = float(getattr(config, "ZOBO_FARM_SHOOT_X", 0.500)) + random.uniform(-0.12, 0.12)
-                shoot_y = float(getattr(config, "ZOBO_FARM_SHOOT_Y", 0.500)) + random.uniform(-0.08, 0.08)
-                _tap_point(eff_click, adb, vp, shoot_x, shoot_y, fast=True)
-                _sleep_check(float(getattr(config, "ZOBO_FARM_TAP_INTERVAL_SEC", 0.14)), stop_event)
+                # Nhấn giữ liên tục ở giữa sân 1× để bắn mượt (tuyệt đối không bấm Khóa Mục Tiêu)
+                shoot_x = float(getattr(config, "ZOBO_FARM_SHOOT_X", 0.500))
+                shoot_y = float(getattr(config, "ZOBO_FARM_SHOOT_Y", 0.500))
+                hold_sec = float(getattr(config, "ZOBO_FARM_HOLD_SEC", 1.60))
+                _hold_point(eff_click, adb, vp, shoot_x, shoot_y, hold_sec, stop_event)
 
             elif action == "KEEP_FIRING_SHAMAN":
                 _sleep_check(poll_fight, stop_event)
