@@ -666,6 +666,25 @@ class TestCodeQuality(unittest.TestCase):
         self.assertGreater(taps[0][1], int(vh * 0.70))
         self.assertLess(taps[0][0], int(vw * 0.25))
 
+    def test_zobo_assets_and_config(self):
+        """Kiểm tra toàn vẹn template Base64 và schema cấu hình cho Auto Zobo Shooter."""
+        zobo_tpls = assets.get_zobo_templates()
+        for key in ("lockon", "enrage", "shaman", "shaman_mask"):
+            self.assertIn(key, zobo_tpls, f"Thiếu template Zobo '{key}'")
+            tpl = zobo_tpls[key]
+            self.assertIsInstance(tpl, np.ndarray)
+            self.assertEqual(tpl.dtype, np.uint8)
+            self.assertGreater(tpl.size, 0)
+
+        for attr in (
+            "ZOBO_DEFAULT_SUBMODE",
+            "ZOBO_DEFAULT_MAX_FIRE_SEC",
+            "ZOBO_LOCKON_MATCH_THRESHOLD",
+            "ZOBO_SHAMAN_BUBBLE_THRESHOLD",
+            "ZOBO_SHAMAN_SPRITE_THRESHOLD",
+        ):
+            self.assertTrue(hasattr(config, attr), f"Thiếu hằng số {attr} trong config.py")
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestCodeQuality)

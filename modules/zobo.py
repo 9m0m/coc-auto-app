@@ -1,0 +1,919 @@
+"""
+Module Auto Zobo Shooter (Săn Bắn Zobo - Farm Buff 1× & Săn Shaman 200×)
+Kiến trúc tách biệt hoàn toàn lớp Thị giác (OpenCV Dual Shaman Detector + Local ROI Tracking)
+và lớp Máy trạng thái quyết định (FSM) để kiểm thử offline 100% và đảm bảo an toàn xu tối đa.
+"""
+
+import ctypes
+import logging
+import random
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Optional, Tuple
+
+import cv2
+import numpy as np
+
+import assets
+import config
+from core.adb_manager import ADBManager
+from core.viewport import screen_to_android
+from core.vision import create_capture_session, make_adb_viewport_getter, safe_grab
+
+logger = logging.getLogger(__name__)
+user32 = ctypes.windll.user32 if hasattr(ctypes, "windll") else None
+
+_zobo_templates_cache: Optional[Dict[str, np.ndarray]] = None
+
+
+@dataclass
+class ShamanMatch:
+    """Kết quả phát hiện Boss Shaman trên khung hình."""
+
+    found: bool = False
+    cx: int = 0
+    cy: int = 0
+    score: float = 0.0
+    scale: float = 0.78
+    source: str = "none"
+
+
+@dataclass
+class ZoboFrameObservation:
+    """Trạng thái quan sát được từ một khung hình game Zobo Shooter."""
+
+    screen: str = "unknown"  # "lobby" | "arena" | "unknown"
+    arena_tier: str = "other"  # "1x" | "200x" | "other"
+    lockon_score: float = 0.0
+    enrage_score: float = 0.0
+    lockon_available: bool = False
+    enrage_available: bool = False
+    shaman: ShamanMatch = None  # type: ignore
+
+    def __post_init__(self) -> None:
+        if self.shaman is None:
+            self.shaman = ShamanMatch()
+
+
+@dataclass
+class ZoboRunState:
+    """Trạng thái nội bộ của phiên chạy Auto Zobo."""
+
+    submode: str = "dry_run"  # "dry_run" | "farm_1x" | "hunt_200x" | "auto_full"
+    use_enrage_200x: bool = True
+    max_fire_sec: float = 7.0
+    farm_duration_sec: float = 180.0
+    phase: str = "IDLE"  # "IDLE" | "SCANNING" | "FIGHTING" | "FARMING"
+    auto_goal: str = "hunt_200x"  # Dùng cho auto_full: "farm_1x" | "hunt_200x"
+    scan_start_time: float = 0.0
+    shaman_confirm_count: int = 0
+    fight_start_time: float = 0.0
+    missing_frames: int = 0
+    last_shaman_pos: Optional[Tuple[int, int]] = None
+    last_shaman_scale: float = 0.78
+    last_enrage_time: float = 0.0
+    farm_start_time: float = 0.0
+    unknown_since: float = 0.0
+    hops_count: int = 0
+    shaman_found_count: int = 0
+    shaman_fights_count: int = 0
+
+    def reset_arena_tracking(self) -> None:
+        """Đặt lại bộ đếm quét/chiến đấu khi thoát khỏi phòng."""
+        self.phase = "IDLE"
+        self.scan_start_time = 0.0
+        self.shaman_confirm_count = 0
+        self.fight_start_time = 0.0
+        self.missing_frames = 0
+        self.last_shaman_pos = None
+        self.last_shaman_scale = 0.78
+
+
+def load_zobo_templates() -> Dict[str, np.ndarray]:
+    """Tải và cache bộ template Zobo Shooter từ assets.py."""
+    global _zobo_templates_cache
+    if _zobo_templates_cache is None:
+        _zobo_templates_cache = assets.get_zobo_templates()
+    return _zobo_templates_cache
+
+
+def _sleep_check(seconds: float, stop_event: threading.Event) -> bool:
+    """Nghỉ có thể ngắt ngay lập tức khi stop_event được bật."""
+    deadline = time.time() + max(0.0, float(seconds))
+    while time.time() < deadline:
+        if stop_event.is_set():
+            return True
+        time.sleep(min(0.02, max(0.005, deadline - time.time())))
+    return stop_event.is_set()
+
+
+def _tap_point(
+    click_mode: str,
+    adb: ADBManager,
+    vp: Tuple[int, int, int, int],
+    rel_x: float,
+    rel_y: float,
+    desc: str = "",
+    log_cb: Optional[Callable[[str], None]] = None,
+    fast: bool = False,
+) -> None:
+    """Thực hiện chạm vào tọa độ tỉ lệ (rel_x, rel_y) bằng chuột siêu tốc hoặc ADB."""
+    vx, vy, vw, vh = vp
+    rx = max(0.0, min(1.0, float(rel_x)))
+    ry = max(0.0, min(1.0, float(rel_y)))
+    sx = int(vx + vw * rx)
+    sy = int(vy + vh * ry)
+
+    if click_mode == "mouse" and user32 is not None:
+        jx = sx + random.randint(-2, 2)
+        jy = sy + random.randint(-2, 2)
+        hold = random.uniform(0.014, 0.024) if fast else random.uniform(0.045, 0.065)
+        user32.SetCursorPos(int(jx), int(jy))
+        user32.mouse_event(0x0002, 0, 0, 0, 0)
+        time.sleep(hold)
+        user32.mouse_event(0x0004, 0, 0, 0, 0)
+        if desc and log_cb:
+            log_cb(f"-> [Chuột] {desc} ({jx}, {jy})")
+        return
+
+    if adb is not None and adb.active_serial:
+        screen_sz = adb.screen_size or (720, 1280)
+        ax, ay = screen_to_android(sx, sy, vp, screen_sz)
+        if desc and log_cb:
+            log_cb(f"-> [ADB] {desc} (Android: {ax}, {ay})")
+        adb.tap(ax, ay)
+
+
+def _tap_pixel(
+    click_mode: str,
+    adb: ADBManager,
+    vp: Tuple[int, int, int, int],
+    px: int,
+    py: int,
+    desc: str = "",
+    log_cb: Optional[Callable[[str], None]] = None,
+    fast: bool = False,
+) -> None:
+    """Thực hiện chạm vào tọa độ pixel cục bộ trong khung viewport."""
+    vx, vy, vw, vh = vp
+    if vw <= 0 or vh <= 0:
+        return
+    rel_x = max(0.0, min(1.0, float(px) / float(vw)))
+    rel_y = max(0.0, min(1.0, float(py) / float(vh)))
+    _tap_point(click_mode, adb, vp, rel_x, rel_y, desc=desc, log_cb=log_cb, fast=fast)
+
+
+def crop_rel(
+    frame: np.ndarray,
+    rel_box: Tuple[float, float, float, float],
+) -> Tuple[Optional[np.ndarray], int, int]:
+    """Cắt vùng ảnh theo tọa độ tỉ lệ (x1, y1, x2, y2), đảm bảo an toàn biên."""
+    if frame is None or frame.size == 0:
+        return None, 0, 0
+    fh, fw = frame.shape[:2]
+    x1 = max(0, min(fw - 1, int(fw * rel_box[0])))
+    y1 = max(0, min(fh - 1, int(fh * rel_box[1])))
+    x2 = max(x1 + 1, min(fw, int(fw * rel_box[2])))
+    y2 = max(y1 + 1, min(fh, int(fh * rel_box[3])))
+    if x2 <= x1 or y2 <= y1:
+        return None, 0, 0
+    return frame[y1:y2, x1:x2], x1, y1
+
+
+def _hsv_ratio(bgr_crop: Optional[np.ndarray], lower: List[int], upper: List[int]) -> float:
+    """Tính tỉ lệ pixel thuộc dải màu HSV trong vùng ảnh."""
+    if bgr_crop is None or bgr_crop.size == 0:
+        return 0.0
+    try:
+        hsv = cv2.cvtColor(bgr_crop, cv2.COLOR_BGR2HSV)
+        mask = cv2.inRange(
+            hsv,
+            np.array(lower, dtype=np.uint8),
+            np.array(upper, dtype=np.uint8),
+        )
+        return float(np.count_nonzero(mask)) / float(mask.size)
+    except cv2.error as exc:
+        logger.warning(f"Lỗi tính tỉ lệ màu HSV Zobo: {exc}")
+        return 0.0
+
+
+def match_template_multiscale(
+    roi: Optional[np.ndarray],
+    tpl: Optional[np.ndarray],
+    scales: List[float],
+) -> Tuple[float, int, int, float]:
+    """So khớp ảnh mẫu đa tỉ lệ an toàn kích thước; trả về (score, cx, cy, best_scale)."""
+    if roi is None or roi.size == 0 or tpl is None or tpl.size == 0:
+        return 0.0, 0, 0, 1.0
+    rh, rw = roi.shape[:2]
+    th0, tw0 = tpl.shape[:2]
+    best_score = 0.0
+    best_cx = 0
+    best_cy = 0
+    best_scale = 1.0
+
+    for scale in scales:
+        tw = max(5, int(tw0 * scale))
+        th = max(5, int(th0 * scale))
+        if th > rh or tw > rw:
+            continue
+        try:
+            resized = cv2.resize(tpl, (tw, th), interpolation=cv2.INTER_AREA)
+            res = cv2.matchTemplate(roi, resized, cv2.TM_CCOEFF_NORMED)
+            _, max_val, _, max_loc = cv2.minMaxLoc(res)
+            if float(max_val) > best_score:
+                best_score = float(max_val)
+                best_cx = int(max_loc[0] + tw // 2)
+                best_cy = int(max_loc[1] + th // 2)
+                best_scale = float(scale)
+        except cv2.error as exc:
+            logger.warning(f"Lỗi matchTemplate Zobo (scale={scale}): {exc}")
+            continue
+    return best_score, best_cx, best_cy, best_scale
+
+
+def detect_arena_tier(frame: np.ndarray, screen: str) -> str:
+    """Phân biệt phòng 1× (nhãn vàng) hay 200× (nhãn cầu vồng/xanh lam) ở Lobby hoặc Arena."""
+    if frame is None or frame.size == 0:
+        return "other"
+    pill_rel = (
+        getattr(config, "ZOBO_ARENA_PILL_REL", (0.520, 0.035, 0.720, 0.095))
+        if screen == "arena"
+        else getattr(config, "ZOBO_LOBBY_PILL_REL", (0.500, 0.575, 0.760, 0.635))
+    )
+    pill_crop, _, _ = crop_rel(frame, pill_rel)
+    if pill_crop is None or pill_crop.size == 0:
+        return "other"
+
+    yellow_ratio = _hsv_ratio(
+        pill_crop,
+        getattr(config, "HSV_ZOBO_PILL_1X_YELLOW_LOWER", [18, 120, 170]),
+        getattr(config, "HSV_ZOBO_PILL_1X_YELLOW_UPPER", [36, 255, 255]),
+    )
+    cyan_ratio = _hsv_ratio(
+        pill_crop,
+        getattr(config, "HSV_ZOBO_PILL_200X_CYAN_LOWER", [80, 45, 160]),
+        getattr(config, "HSV_ZOBO_PILL_200X_CYAN_UPPER", [135, 255, 255]),
+    )
+
+    cyan_min = float(getattr(config, "ZOBO_PILL_200X_CYAN_MIN_RATIO", 0.14))
+    yellow_min = float(getattr(config, "ZOBO_PILL_1X_YELLOW_MIN_RATIO", 0.22))
+
+    # Kiểm tra nhãn vàng 1× trước vì nền xung quanh header có màu xanh lam
+    if yellow_ratio >= yellow_min:
+        return "1x"
+    if cyan_ratio >= cyan_min:
+        return "200x"
+    return "other"
+
+
+def _check_shaman_body_color_guard(frame: np.ndarray, cx: int, cy: int, radius: int) -> bool:
+    """Kiểm tra màu xanh lá/tím đặc trưng của thân Boss Shaman quanh mặt nạ để chống nhận nhầm quái nhỏ."""
+    if frame is None or frame.size == 0:
+        return False
+    fh, fw = frame.shape[:2]
+    x1 = max(0, int(cx - radius))
+    y1 = max(0, int(cy - radius))
+    x2 = min(fw, int(cx + radius))
+    y2 = min(fh, int(cy + int(radius * 1.35)))
+    if x2 <= x1 or y2 <= y1:
+        return False
+    patch = frame[y1:y2, x1:x2]
+    green_r = _hsv_ratio(
+        patch,
+        getattr(config, "HSV_ZOBO_SHAMAN_GREEN_LOWER", [36, 90, 90]),
+        getattr(config, "HSV_ZOBO_SHAMAN_GREEN_UPPER", [82, 255, 255]),
+    )
+    purple_r = _hsv_ratio(
+        patch,
+        getattr(config, "HSV_ZOBO_SHAMAN_PURPLE_LOWER", [125, 60, 70]),
+        getattr(config, "HSV_ZOBO_SHAMAN_PURPLE_UPPER", [165, 255, 255]),
+    )
+    min_ratio = float(getattr(config, "ZOBO_SHAMAN_COLOR_GUARD_MIN_RATIO", 0.035))
+    return (green_r + purple_r) >= min_ratio
+
+
+def detect_shaman_full(
+    frame: np.ndarray,
+    templates: Dict[str, np.ndarray],
+) -> ShamanMatch:
+    """
+    Nhận diện Shaman kép (Dual Shaman Detector):
+    - Detector A: Bong bóng cảnh báo đỏ chứa mặt nạ Shaman khi vừa xuất hiện.
+    - Detector B: Mặt nạ gỗ + kiểm tra màu lá xanh/tím (2 chiều trái/phải, khóa ngưỡng Boss scale)
+      khi Shaman đã có sẵn trong sân không còn bong bóng.
+    """
+    if frame is None or frame.size == 0:
+        return ShamanMatch()
+
+    scan_rel = getattr(config, "ZOBO_ARENA_SCAN_REL", (0.015, 0.250, 0.960, 0.800))
+    scan_crop, ox, oy = crop_rel(frame, scan_rel)
+    if scan_crop is None or scan_crop.size == 0:
+        return ShamanMatch()
+
+    # Detector A: Full Shaman icon / red spawn alert bubble
+    shaman_tpl = templates.get("shaman")
+    bubble_thresh = float(getattr(config, "ZOBO_SHAMAN_BUBBLE_THRESHOLD", 0.54))
+    scales_a = list(getattr(config, "ZOBO_SHAMAN_SCALES", [0.55, 0.66, 0.78, 0.92, 1.08]))
+    if shaman_tpl is not None and shaman_tpl.size > 0:
+        sc_a, cx_a, cy_a, best_s = match_template_multiscale(scan_crop, shaman_tpl, scales_a)
+        if sc_a >= bubble_thresh:
+            return ShamanMatch(
+                found=True,
+                cx=int(ox + cx_a),
+                cy=int(oy + cy_a),
+                score=sc_a,
+                scale=best_s,
+                source="bubble",
+            )
+
+    # Detector B: Tight wooden mask (normal + horizontal flip) + green/purple body color guard
+    mask_tpl = templates.get("shaman_mask")
+    sprite_thresh = float(getattr(config, "ZOBO_SHAMAN_SPRITE_THRESHOLD", 0.58))
+    scales_b = list(getattr(config, "ZOBO_SHAMAN_SPRITE_SCALES", [0.58, 0.72, 0.88]))
+    if mask_tpl is not None and mask_tpl.size > 0:
+        candidates: List[Tuple[str, np.ndarray]] = [
+            ("sprite", mask_tpl),
+            ("sprite_flip", cv2.flip(mask_tpl, 1)),
+        ]
+        best_match = ShamanMatch()
+        for src_name, cand_tpl in candidates:
+            sc_b, cx_b, cy_b, best_s = match_template_multiscale(scan_crop, cand_tpl, scales_b)
+            if sc_b >= sprite_thresh and sc_b > best_match.score:
+                abs_cx = int(ox + cx_b)
+                abs_cy = int(oy + cy_b)
+                guard_radius = max(24, int(mask_tpl.shape[1] * best_s * 1.15))
+                if _check_shaman_body_color_guard(frame, abs_cx, abs_cy, guard_radius):
+                    best_match = ShamanMatch(
+                        found=True,
+                        cx=abs_cx,
+                        cy=abs_cy,
+                        score=sc_b,
+                        scale=best_s,
+                        source=src_name,
+                    )
+        if best_match.found:
+            return best_match
+
+    return ShamanMatch()
+
+
+def track_shaman_local_roi(
+    roi_bgr: Optional[np.ndarray],
+    roi_left: int,
+    roi_top: int,
+    templates: Dict[str, np.ndarray],
+    locked_scale: float,
+) -> ShamanMatch:
+    """Quét siêu tốc (~3-5ms) trên vùng ROI cục bộ quanh Shaman ở đúng 1 tỉ lệ đã khóa."""
+    if roi_bgr is None or roi_bgr.size == 0:
+        return ShamanMatch()
+    shaman_tpl = templates.get("shaman")
+    mask_tpl = templates.get("shaman_mask")
+    track_thresh = float(getattr(config, "ZOBO_SHAMAN_TRACK_THRESHOLD", 0.48))
+
+    best = ShamanMatch()
+    if shaman_tpl is not None and shaman_tpl.size > 0:
+        sc, cx, cy, used_s = match_template_multiscale(roi_bgr, shaman_tpl, [locked_scale])
+        if sc >= track_thresh:
+            best = ShamanMatch(
+                found=True,
+                cx=int(roi_left + cx),
+                cy=int(roi_top + cy),
+                score=sc,
+                scale=used_s,
+                source="local_roi",
+            )
+    if not best.found and mask_tpl is not None and mask_tpl.size > 0:
+        for cand_tpl in (mask_tpl, cv2.flip(mask_tpl, 1)):
+            sc, cx, cy, used_s = match_template_multiscale(roi_bgr, cand_tpl, [locked_scale])
+            if sc >= track_thresh and sc > best.score:
+                best = ShamanMatch(
+                    found=True,
+                    cx=int(roi_left + cx),
+                    cy=int(roi_top + cy),
+                    score=sc,
+                    scale=used_s,
+                    source="local_roi",
+                )
+    return best
+
+
+def _is_buff_icon_saturated(roi: Optional[np.ndarray]) -> bool:
+    """Kiểm tra nút buff còn sáng màu (còn lượt) hay đã xám/tối (hết lượt)."""
+    if roi is None or roi.size == 0:
+        return False
+    try:
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        mean_sat = float(np.mean(hsv[:, :, 1]))
+        min_sat = float(getattr(config, "ZOBO_BUFF_AVAILABLE_MIN_SAT", 55.0))
+        return mean_sat >= min_sat
+    except cv2.error:
+        return False
+
+
+def analyze_zobo_frame(
+    frame: np.ndarray,
+    templates: Dict[str, np.ndarray],
+    scan_shaman: bool = True,
+) -> ZoboFrameObservation:
+    """Phân tích một khung hình đầy đủ để nhận diện Lobby / Arena, hệ số phòng, Buff và Shaman."""
+    obs = ZoboFrameObservation()
+    if frame is None or frame.size == 0:
+        return obs
+
+    buff_scales = list(getattr(config, "ZOBO_BUFF_SCALES", [0.55, 0.66, 0.78, 0.92, 1.08]))
+    lockon_roi, _, _ = crop_rel(frame, getattr(config, "ZOBO_LOCKON_ROI_REL", (0.810, 0.765, 0.990, 0.895)))
+    enrage_roi, _, _ = crop_rel(frame, getattr(config, "ZOBO_ENRAGE_ROI_REL", (0.810, 0.660, 0.990, 0.790)))
+
+    lockon_tpl = templates.get("lockon")
+    enrage_tpl = templates.get("enrage")
+
+    lockon_score, _, _, _ = match_template_multiscale(lockon_roi, lockon_tpl, buff_scales)
+    enrage_score, _, _, _ = match_template_multiscale(enrage_roi, enrage_tpl, buff_scales)
+    obs.lockon_score = lockon_score
+    obs.enrage_score = enrage_score
+
+    lockon_thresh = float(getattr(config, "ZOBO_LOCKON_MATCH_THRESHOLD", 0.56))
+    enrage_thresh = float(getattr(config, "ZOBO_ENRAGE_MATCH_THRESHOLD", 0.52))
+
+    # 1. Xác định Arena vs Lobby
+    if lockon_score >= lockon_thresh or enrage_score >= enrage_thresh:
+        obs.screen = "arena"
+        obs.arena_tier = detect_arena_tier(frame, "arena")
+        obs.lockon_available = (lockon_score >= lockon_thresh) and _is_buff_icon_saturated(lockon_roi)
+        obs.enrage_available = (enrage_score >= enrage_thresh) and _is_buff_icon_saturated(enrage_roi)
+        if scan_shaman and obs.arena_tier == "200x":
+            obs.shaman = detect_shaman_full(frame, templates)
+        return obs
+
+    # 2. Kiểm tra nút vàng lớn "Bắt Đầu Ngay" ở đáy Lobby
+    start_crop, _, _ = crop_rel(
+        frame,
+        getattr(config, "ZOBO_LOBBY_START_BTN_REL", (0.200, 0.900, 0.880, 0.985)),
+    )
+    yellow_ratio = _hsv_ratio(
+        start_crop,
+        getattr(config, "HSV_ZOBO_LOBBY_YELLOW_LOWER", [18, 130, 170]),
+        getattr(config, "HSV_ZOBO_LOBBY_YELLOW_UPPER", [36, 255, 255]),
+    )
+    if yellow_ratio >= float(getattr(config, "ZOBO_LOBBY_YELLOW_MIN_RATIO", 0.35)):
+        obs.screen = "lobby"
+        obs.arena_tier = detect_arena_tier(frame, "lobby")
+        return obs
+
+    obs.screen = "unknown"
+    return obs
+
+
+def _target_tier_for_state(state: ZoboRunState) -> str:
+    """Trả về loại phòng mục tiêu ('1x' hoặc '200x') theo chế độ hiện tại."""
+    if state.submode == "farm_1x":
+        return "1x"
+    if state.submode == "auto_full":
+        return "1x" if state.auto_goal == "farm_1x" else "200x"
+    return "200x"
+
+
+def decide_zobo_action(
+    obs: ZoboFrameObservation,
+    state: ZoboRunState,
+    now: float,
+) -> Tuple[str, str]:
+    """
+    Hàm ra quyết định thuần logic (FSM) — dễ kiểm thử offline 100% mọi kịch bản an toàn.
+    Trả về (action, reason).
+    """
+    # 0. Màn hình không xác định -> Tuyệt đối không tap mù
+    if obs.screen == "unknown":
+        if state.unknown_since <= 0.0:
+            state.unknown_since = now
+        pause_sec = float(getattr(config, "ZOBO_UNKNOWN_SCREEN_PAUSE_SEC", 3.0))
+        if (now - state.unknown_since) >= pause_sec:
+            return "SAFE_PAUSE", "Không nhận diện được màn hình Zobo > 3s -> Tạm dừng an toàn"
+        return "WAIT", "Đang chờ tải màn hình Zobo..."
+
+    state.unknown_since = 0.0
+    target_tier = _target_tier_for_state(state)
+
+    # 1. Đang ở LOBBY
+    if obs.screen == "lobby":
+        state.reset_arena_tracking()
+        if obs.arena_tier != target_tier:
+            if target_tier == "1x":
+                return "LOBBY_SWITCH_TO_1X", f"Đang ở Lobby ({obs.arena_tier}) -> Chuyển về phòng 1×"
+            return "LOBBY_SWITCH_TO_200X", f"Đang ở Lobby ({obs.arena_tier}) -> Chuyển sang phòng 200×"
+        return "LOBBY_START", f"Lobby đúng phòng {target_tier} -> Bấm Bắt Đầu Ngay"
+
+    # 2. Đang ở ARENA — Kiểm tra đúng loại phòng trước khi cho phép làm bất cứ gì
+    if obs.arena_tier != target_tier:
+        state.reset_arena_tracking()
+        return "EXIT_ARENA", f"Sai phòng ({obs.arena_tier} != {target_tier}) -> Thoát ngay về Lobby"
+
+    # 3. CHẾ ĐỘ FARM BUFF 1× (hoặc pha farm_1x của auto_full)
+    if target_tier == "1x":
+        if state.phase != "FARMING":
+            state.phase = "FARMING"
+            state.farm_start_time = now
+        if state.submode == "auto_full":
+            elapsed_farm = now - state.farm_start_time
+            if elapsed_farm >= state.farm_duration_sec:
+                state.auto_goal = "hunt_200x"
+                state.reset_arena_tracking()
+                return "EXIT_ARENA", f"Đã farm 1× đủ {int(elapsed_farm)}s -> Thoát để chuyển sang 200×"
+        return "FARM_1X_TICK", "Farm Buff 1× (Bắn sân + Cuồng Nộ, không bấm Khóa Mục Tiêu)"
+
+    # 4. CHẾ ĐỘ SĂN SHAMAN 200× / DRY-RUN 200×
+    # 4a. Đang trong pha chiến đấu với Shaman (MONITOR_FIGHT)
+    if state.phase == "FIGHTING":
+        elapsed_fire = now - state.fight_start_time
+        # Lớp ngắt 1: Chạm giới hạn thời gian bắn tối đa (mặc định 7.0s = còn 8s Lock On)
+        if elapsed_fire >= state.max_fire_sec:
+            state.reset_arena_tracking()
+            return (
+                "EXIT_ARENA",
+                f"Đạt trần thời gian bắn {elapsed_fire:.2f}s (>= {state.max_fire_sec:.1f}s) -> Thoát ngay!",
+            )
+
+        # Lớp ngắt 2: Shaman biến mất / chết / bị KS
+        if obs.shaman.found:
+            state.missing_frames = 0
+            state.last_shaman_pos = (obs.shaman.cx, obs.shaman.cy)
+            state.last_shaman_scale = obs.shaman.scale
+            return "KEEP_FIRING_SHAMAN", f"Đang bắn Shaman ({elapsed_fire:.2f}s / {state.max_fire_sec:.1f}s)"
+
+        state.missing_frames += 1
+        miss_limit = int(getattr(config, "ZOBO_MISSING_FRAMES_TO_EXIT", 2))
+        if state.missing_frames >= miss_limit:
+            state.reset_arena_tracking()
+            return (
+                "EXIT_ARENA",
+                f"Shaman đã chết / bị KS (mất dấu {miss_limit} frame ở {elapsed_fire:.2f}s) -> Thoát ngay!",
+            )
+        return "KEEP_FIRING_SHAMAN", f"Tạm mất dấu Shaman ({state.missing_frames}/{miss_limit} frame)"
+
+    # 4b. Kiểm tra nếu auto_full hết Lock On -> chuyển mục tiêu về 1× farm trước
+    if state.submode == "auto_full" and not obs.lockon_available:
+        state.auto_goal = "farm_1x"
+        state.reset_arena_tracking()
+        return "EXIT_ARENA", "Hết Khóa Mục Tiêu ở 200× -> Thoát về Lobby để farm 1×"
+
+    # 4c. Pha quét tìm Shaman (SCAN_SHAMAN — 0 xu)
+    if state.phase != "SCANNING":
+        state.phase = "SCANNING"
+        state.scan_start_time = now
+        state.shaman_confirm_count = 0
+
+    confirm_needed = int(getattr(config, "ZOBO_CONFIRM_FRAMES", 2))
+    if obs.shaman.found:
+        state.shaman_confirm_count += 1
+        state.last_shaman_pos = (obs.shaman.cx, obs.shaman.cy)
+        state.last_shaman_scale = obs.shaman.scale
+        if state.shaman_confirm_count >= confirm_needed:
+            state.shaman_found_count += 1
+            if state.submode == "dry_run":
+                state.reset_arena_tracking()
+                return (
+                    "EXIT_ARENA",
+                    f"[DRY-RUN 0 XU] Đã thấy Shaman ({obs.shaman.source}, score={obs.shaman.score:.2f}) -> Thoát!",
+                )
+            state.phase = "FIGHTING"
+            state.fight_start_time = now
+            state.missing_frames = 0
+            state.shaman_fights_count += 1
+            return (
+                "ACTIVATE_AND_FIRE_SHAMAN",
+                f"Xác nhận Shaman ({obs.shaman.source}, score={obs.shaman.score:.2f}) -> Bật buff & Bắn!",
+            )
+        return "WAIT", f"Phát hiện Shaman ({state.shaman_confirm_count}/{confirm_needed}), đang xác nhận..."
+
+    scan_limit = float(getattr(config, "ZOBO_SCAN_DURATION_SEC", 0.85))
+    if (now - state.scan_start_time) >= scan_limit:
+        state.reset_arena_tracking()
+        return "EXIT_ARENA", f"Không thấy Shaman sau {scan_limit:.2f}s -> Thoát ngay (0 xu)"
+
+    return "WAIT", "Đang quét tìm Shaman trong 200× (0 xu)..."
+
+
+def run_zobo_loop(
+    adb: ADBManager,
+    get_vp_func: Callable[[], Optional[Tuple[int, int, int, int]]],
+    stop_event: threading.Event,
+    log_cb: Callable[[str], None],
+    capture_mode: str = "mss",
+    click_mode: str = "adb",
+    submode: str = "dry_run",
+    max_fire_sec: Optional[float] = None,
+    use_enrage_200x: Optional[bool] = None,
+) -> None:
+    """Vòng lặp chạy chính của Auto Zobo Shooter (hỗ trợ MSS siêu tốc & ADB chạy ngầm)."""
+    templates = load_zobo_templates()
+    if not templates:
+        log_cb("Lỗi: Không tải được template Zobo Shooter từ assets.py!")
+        return
+
+    fire_cap = float(
+        getattr(config, "ZOBO_DEFAULT_MAX_FIRE_SEC", 7.0)
+        if max_fire_sec is None
+        else max_fire_sec
+    )
+    enrage_200x = bool(
+        getattr(config, "ZOBO_USE_ENRAGE_IN_200X_DEFAULT", True)
+        if use_enrage_200x is None
+        else use_enrage_200x
+    )
+
+    state = ZoboRunState(
+        submode=submode,
+        use_enrage_200x=enrage_200x,
+        max_fire_sec=fire_cap,
+        farm_duration_sec=float(getattr(config, "ZOBO_FARM_1X_DURATION_SEC", 180.0)),
+        auto_goal="hunt_200x",
+    )
+
+    sct = create_capture_session(adb, capture_mode=capture_mode)
+    vp_getter = make_adb_viewport_getter(sct, adb) if capture_mode == "adb" else get_vp_func
+    eff_click = "adb" if capture_mode == "adb" else click_mode
+
+    mode_names = {
+        "dry_run": "Dry-Run 200× (0 xu)",
+        "farm_1x": "Farm Buff 1×",
+        "hunt_200x": "Săn Shaman 200×",
+        "auto_full": "Auto Đầy Đủ (1× ↔ 200×)",
+    }
+    log_cb(
+        f"Bắt đầu Auto Zobo [{mode_names.get(submode, submode)}] | "
+        f"Chụp: {capture_mode.upper()} | Bắn tối đa: {fire_cap:.1f}s | "
+        f"Cuồng Nộ 200×: {'Bật' if enrage_200x else 'Tắt'}"
+    )
+
+    last_log_reason = ""
+    local_half = int(getattr(config, "ZOBO_LOCAL_ROI_HALF_PX", 120))
+    poll_fight = float(
+        getattr(config, "ZOBO_MONITOR_POLL_INTERVAL_MSS", 0.015)
+        if capture_mode == "mss"
+        else getattr(config, "ZOBO_MONITOR_POLL_INTERVAL_ADB", 0.080)
+    )
+
+    try:
+        while not stop_event.is_set():
+            vp = vp_getter()
+            if vp is None:
+                log_cb("Chưa tìm thấy khung hình giả lập, chờ 1s...")
+                if _sleep_check(1.0, stop_event):
+                    break
+                continue
+
+            vx, vy, vw, vh = vp
+            now = time.time()
+
+            # Tối ưu siêu tốc: khi đang bắn Shaman ở MSS -> chỉ chụp Local ROI quanh Shaman (~15-30ms)
+            if (
+                state.phase == "FIGHTING"
+                and capture_mode == "mss"
+                and state.last_shaman_pos is not None
+            ):
+                elapsed_fire = now - state.fight_start_time
+                if elapsed_fire >= state.max_fire_sec:
+                    log_cb(
+                        f"Đạt trần {elapsed_fire:.2f}s (>= {state.max_fire_sec:.1f}s) -> Bấm X thoát ngay!"
+                    )
+                    _tap_point(
+                        eff_click,
+                        adb,
+                        vp,
+                        getattr(config, "ZOBO_ARENA_EXIT_X", 0.500),
+                        getattr(config, "ZOBO_ARENA_EXIT_Y", 0.950),
+                        desc="Thoát Arena (Hết giờ)",
+                        log_cb=log_cb,
+                        fast=True,
+                    )
+                    state.reset_arena_tracking()
+                    _sleep_check(float(getattr(config, "ZOBO_EXIT_WAIT_SEC", 0.55)), stop_event)
+                    continue
+
+                lx, ly = state.last_shaman_pos
+                rx1 = max(0, lx - local_half)
+                ry1 = max(0, ly - local_half)
+                rx2 = min(vw, lx + local_half)
+                ry2 = min(vh, ly + local_half)
+                roi_reg = {
+                    "left": int(vx + rx1),
+                    "top": int(vy + ry1),
+                    "width": max(10, int(rx2 - rx1)),
+                    "height": max(10, int(ry2 - ry1)),
+                }
+                roi_bgr = safe_grab(sct, roi_reg)
+                local_match = track_shaman_local_roi(
+                    roi_bgr, rx1, ry1, templates, state.last_shaman_scale
+                )
+                if local_match.found:
+                    state.missing_frames = 0
+                    state.last_shaman_pos = (local_match.cx, local_match.cy)
+                    if _sleep_check(poll_fight, stop_event):
+                        break
+                    continue
+
+                # Local ROI trượt -> quét nhanh toàn sân 1 phát để xem Shaman đi xa hoặc có con thứ 2 không
+                full_bgr = safe_grab(sct, {"left": vx, "top": vy, "width": vw, "height": vh})
+                full_match = (
+                    detect_shaman_full(full_bgr, templates)
+                    if (full_bgr is not None and full_bgr.size > 0)
+                    else ShamanMatch()
+                )
+                if full_match.found:
+                    state.missing_frames = 0
+                    state.last_shaman_pos = (full_match.cx, full_match.cy)
+                    state.last_shaman_scale = full_match.scale
+                    # Nếu con mới ở xa vị trí cũ -> tap chuyển mục tiêu
+                    if abs(full_match.cx - lx) > local_half or abs(full_match.cy - ly) > local_half:
+                        _tap_pixel(
+                            eff_click,
+                            adb,
+                            vp,
+                            full_match.cx,
+                            full_match.cy,
+                            desc="Chuyển mục tiêu Shaman #2",
+                            log_cb=log_cb,
+                            fast=True,
+                        )
+                    if _sleep_check(poll_fight, stop_event):
+                        break
+                    continue
+
+                state.missing_frames += 1
+                miss_limit = int(getattr(config, "ZOBO_MISSING_FRAMES_TO_EXIT", 2))
+                if state.missing_frames >= miss_limit:
+                    log_cb(
+                        f"Shaman chết / bị KS (mất dấu {miss_limit} frame sau {elapsed_fire:.2f}s) -> Thoát ngay!"
+                    )
+                    _tap_point(
+                        eff_click,
+                        adb,
+                        vp,
+                        getattr(config, "ZOBO_ARENA_EXIT_X", 0.500),
+                        getattr(config, "ZOBO_ARENA_EXIT_Y", 0.950),
+                        desc="Thoát Arena siêu tốc (KS/Kill)",
+                        log_cb=log_cb,
+                        fast=True,
+                    )
+                    state.reset_arena_tracking()
+                    _sleep_check(float(getattr(config, "ZOBO_EXIT_WAIT_SEC", 0.55)), stop_event)
+                    continue
+
+                if _sleep_check(poll_fight, stop_event):
+                    break
+                continue
+
+            # Chụp toàn khung hình cho các trạng thái còn lại
+            frame = safe_grab(sct, {"left": vx, "top": vy, "width": vw, "height": vh})
+            if frame is None or frame.size == 0:
+                if _sleep_check(0.25, stop_event):
+                    break
+                continue
+
+            need_shaman_scan = state.submode != "farm_1x"
+            obs = analyze_zobo_frame(frame, templates, scan_shaman=need_shaman_scan)
+            action, reason = decide_zobo_action(obs, state, now)
+
+            if reason != last_log_reason and action not in ("WAIT", "FARM_1X_TICK", "KEEP_FIRING_SHAMAN"):
+                log_cb(reason)
+                last_log_reason = reason
+
+            if action == "LOBBY_SWITCH_TO_1X":
+                _tap_point(
+                    eff_click,
+                    adb,
+                    vp,
+                    getattr(config, "ZOBO_LOBBY_PREV_X", 0.110),
+                    getattr(config, "ZOBO_LOBBY_PREV_Y", 0.600),
+                    desc="Chuyển phòng trái (<)",
+                    log_cb=None,
+                )
+                _sleep_check(float(getattr(config, "ZOBO_LOBBY_SWITCH_STEP_DELAY_SEC", 0.25)), stop_event)
+
+            elif action == "LOBBY_SWITCH_TO_200X":
+                _tap_point(
+                    eff_click,
+                    adb,
+                    vp,
+                    getattr(config, "ZOBO_LOBBY_NEXT_X", 0.890),
+                    getattr(config, "ZOBO_LOBBY_NEXT_Y", 0.600),
+                    desc="Chuyển phòng phải (>)",
+                    log_cb=None,
+                )
+                _sleep_check(float(getattr(config, "ZOBO_LOBBY_SWITCH_STEP_DELAY_SEC", 0.25)), stop_event)
+
+            elif action == "LOBBY_START":
+                state.hops_count += 1
+                _tap_point(
+                    eff_click,
+                    adb,
+                    vp,
+                    getattr(config, "ZOBO_LOBBY_START_X", 0.540),
+                    getattr(config, "ZOBO_LOBBY_START_Y", 0.945),
+                    desc=f"Vào Arena (Lượt #{state.hops_count})",
+                    log_cb=log_cb,
+                )
+                _sleep_check(float(getattr(config, "ZOBO_ARENA_ENTER_WAIT_SEC", 0.65)), stop_event)
+
+            elif action == "ACTIVATE_AND_FIRE_SHAMAN":
+                # Bấm Cuồng Nộ trước (nếu bật) rồi bấm Khóa Mục Tiêu + Tap thẳng vào Shaman
+                if state.use_enrage_200x and obs.enrage_available:
+                    _tap_point(
+                        eff_click,
+                        adb,
+                        vp,
+                        getattr(config, "ZOBO_ENRAGE_BTN_X", 0.905),
+                        getattr(config, "ZOBO_ENRAGE_BTN_Y", 0.725),
+                        desc="Bật Cuồng Nộ (200×)",
+                        log_cb=log_cb,
+                        fast=True,
+                    )
+                    _sleep_check(0.06, stop_event)
+
+                _tap_point(
+                    eff_click,
+                    adb,
+                    vp,
+                    getattr(config, "ZOBO_LOCKON_BTN_X", 0.905),
+                    getattr(config, "ZOBO_LOCKON_BTN_Y", 0.830),
+                    desc="Bật Khóa Mục Tiêu (200×)",
+                    log_cb=log_cb,
+                    fast=True,
+                )
+                _sleep_check(0.06, stop_event)
+                if state.last_shaman_pos is not None:
+                    _tap_pixel(
+                        eff_click,
+                        adb,
+                        vp,
+                        state.last_shaman_pos[0],
+                        state.last_shaman_pos[1],
+                        desc="Khóa & Bắn Shaman Boss",
+                        log_cb=log_cb,
+                        fast=True,
+                    )
+                state.fight_start_time = time.time()
+                _sleep_check(poll_fight, stop_event)
+
+            elif action == "EXIT_ARENA":
+                _tap_point(
+                    eff_click,
+                    adb,
+                    vp,
+                    getattr(config, "ZOBO_ARENA_EXIT_X", 0.500),
+                    getattr(config, "ZOBO_ARENA_EXIT_Y", 0.950),
+                    desc="Bấm X thoát về Lobby",
+                    log_cb=log_cb,
+                    fast=True,
+                )
+                _sleep_check(float(getattr(config, "ZOBO_EXIT_WAIT_SEC", 0.55)), stop_event)
+
+            elif action == "FARM_1X_TICK":
+                enrage_cd = float(getattr(config, "ZOBO_ENRAGE_DURATION_SEC", 15.0))
+                if (
+                    getattr(config, "ZOBO_USE_ENRAGE_IN_1X", True)
+                    and obs.enrage_available
+                    and (now - state.last_enrage_time) >= enrage_cd
+                ):
+                    _tap_point(
+                        eff_click,
+                        adb,
+                        vp,
+                        getattr(config, "ZOBO_ENRAGE_BTN_X", 0.905),
+                        getattr(config, "ZOBO_ENRAGE_BTN_Y", 0.725),
+                        desc="Bật Cuồng Nộ (Farm 1×)",
+                        log_cb=log_cb,
+                    )
+                    state.last_enrage_time = now
+                    _sleep_check(0.08, stop_event)
+
+                # Bắn liên tục vào vùng giữa sân 1× (tuyệt đối không bấm Khóa Mục Tiêu)
+                shoot_x = float(getattr(config, "ZOBO_FARM_SHOOT_X", 0.500)) + random.uniform(-0.12, 0.12)
+                shoot_y = float(getattr(config, "ZOBO_FARM_SHOOT_Y", 0.500)) + random.uniform(-0.08, 0.08)
+                _tap_point(eff_click, adb, vp, shoot_x, shoot_y, fast=True)
+                _sleep_check(float(getattr(config, "ZOBO_FARM_TAP_INTERVAL_SEC", 0.14)), stop_event)
+
+            elif action == "KEEP_FIRING_SHAMAN":
+                _sleep_check(poll_fight, stop_event)
+
+            elif action == "SAFE_PAUSE":
+                _sleep_check(1.0, stop_event)
+
+            else:
+                _sleep_check(0.12, stop_event)
+    except Exception as exc:
+        logger.exception(f"Lỗi không mong muốn trong Auto Zobo: {exc}")
+        log_cb(f"Lỗi Auto Zobo: {exc}")
+    finally:
+        if hasattr(sct, "close"):
+            try:
+                sct.close()
+            except Exception as exc:
+                logger.warning(f"Lỗi đóng session chụp màn hình Zobo: {exc}")
+        log_cb(
+            f"Đã dừng Auto Zobo (Lượt vào: {state.hops_count} | "
+            f"Thấy Shaman: {state.shaman_found_count} | Giao tranh: {state.shaman_fights_count})"
+        )

@@ -1,0 +1,164 @@
+"""
+Unit Test Suite cho Auto Zobo Shooter (modules/zobo.py).
+Kiểm tra 100% logic FSM an toàn, chống đốt xu, thoát siêu tốc khi Shaman bị KS,
+không bao giờ bắn ở Dry-Run, không bấm Lock On ở 1×, và vòng lặp Auto Đầy Đủ (1× ↔ 200×).
+"""
+
+import os
+import sys
+import unittest
+import numpy as np
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+import assets
+import config
+from modules import zobo
+
+
+class TestZoboShooterFSM(unittest.TestCase):
+
+    def test_dry_run_never_fires_even_when_shaman_confirmed(self):
+        """Dry-Run 200×: thấy Shaman xác nhận 2 frame -> EXIT_ARENA ngay (0 xu), tuyệt đối không bắn."""
+        state = zobo.ZoboRunState(submode="dry_run", max_fire_sec=7.0)
+        obs = zobo.ZoboFrameObservation(
+            screen="arena",
+            arena_tier="200x",
+            lockon_available=True,
+            enrage_available=True,
+            shaman=zobo.ShamanMatch(found=True, cx=120, cy=400, score=0.72, scale=0.78, source="bubble"),
+        )
+        act1, _ = zobo.decide_zobo_action(obs, state, now=100.0)
+        self.assertEqual(act1, "WAIT")
+        act2, reason2 = zobo.decide_zobo_action(obs, state, now=100.1)
+        self.assertEqual(act2, "EXIT_ARENA")
+        self.assertIn("DRY-RUN", reason2)
+        self.assertEqual(state.shaman_fights_count, 0)
+
+    def test_hunt_200x_no_shaman_exits_after_scan_timeout(self):
+        """Săn 200×: không thấy Shaman sau scan timeout -> thoát ngay (0 xu)."""
+        state = zobo.ZoboRunState(submode="hunt_200x", max_fire_sec=7.0)
+        obs_empty = zobo.ZoboFrameObservation(
+            screen="arena",
+            arena_tier="200x",
+            lockon_available=True,
+            enrage_available=True,
+            shaman=zobo.ShamanMatch(found=False),
+        )
+        act1, _ = zobo.decide_zobo_action(obs_empty, state, now=10.0)
+        self.assertEqual(act1, "WAIT")
+        act2, _ = zobo.decide_zobo_action(obs_empty, state, now=10.95)
+        self.assertEqual(act2, "EXIT_ARENA")
+
+    def test_hunt_200x_shaman_ks_at_2s_exits_immediately(self):
+        """Case KS ở giây thứ 2: mất dấu 2 frame liên tiếp -> EXIT_ARENA ngay, không chờ hết 7s."""
+        state = zobo.ZoboRunState(submode="hunt_200x", max_fire_sec=7.0)
+        obs_shaman = zobo.ZoboFrameObservation(
+            screen="arena",
+            arena_tier="200x",
+            lockon_available=True,
+            enrage_available=True,
+            shaman=zobo.ShamanMatch(found=True, cx=150, cy=420, score=0.70, scale=0.78, source="bubble"),
+        )
+        # Xác nhận 2 frame -> Bật buff & Bắn
+        zobo.decide_zobo_action(obs_shaman, state, now=50.0)
+        act_fire, _ = zobo.decide_zobo_action(obs_shaman, state, now=50.1)
+        self.assertEqual(act_fire, "ACTIVATE_AND_FIRE_SHAMAN")
+        self.assertEqual(state.phase, "FIGHTING")
+
+        # Giây thứ 2.0 Shaman bị KS biến mất
+        obs_gone = zobo.ZoboFrameObservation(
+            screen="arena",
+            arena_tier="200x",
+            lockon_available=True,
+            enrage_available=True,
+            shaman=zobo.ShamanMatch(found=False),
+        )
+        # Frame mất dấu 1 (tránh chớp đạn) -> tiếp tục
+        act_m1, _ = zobo.decide_zobo_action(obs_gone, state, now=52.0)
+        self.assertEqual(act_m1, "KEEP_FIRING_SHAMAN")
+        # Frame mất dấu 2 -> thoát ngay lập tức!
+        act_m2, reason_m2 = zobo.decide_zobo_action(obs_gone, state, now=52.05)
+        self.assertEqual(act_m2, "EXIT_ARENA")
+        self.assertIn("KS", reason_m2)
+
+    def test_hunt_200x_hard_cap_7s_exits_even_if_shaman_alive(self):
+        """Chạm trần 7.0s (còn 8s Lock On) mà Shaman vẫn sống -> EXIT_ARENA ngay chống lỗ xu."""
+        state = zobo.ZoboRunState(submode="hunt_200x", max_fire_sec=7.0)
+        obs_shaman = zobo.ZoboFrameObservation(
+            screen="arena",
+            arena_tier="200x",
+            lockon_available=True,
+            enrage_available=True,
+            shaman=zobo.ShamanMatch(found=True, cx=150, cy=420, score=0.70, scale=0.78, source="sprite"),
+        )
+        zobo.decide_zobo_action(obs_shaman, state, now=200.0)
+        zobo.decide_zobo_action(obs_shaman, state, now=200.1)
+        self.assertEqual(state.phase, "FIGHTING")
+
+        act_mid, _ = zobo.decide_zobo_action(obs_shaman, state, now=206.5)
+        self.assertEqual(act_mid, "KEEP_FIRING_SHAMAN")
+
+        act_cap, _ = zobo.decide_zobo_action(obs_shaman, state, now=207.15)
+        self.assertEqual(act_cap, "EXIT_ARENA")
+
+    def test_farm_1x_never_activates_shaman_hunt_and_exits_wrong_room(self):
+        """Farm 1×: đúng phòng 1× thì FARM_1X_TICK; nếu lỡ vào nhầm 200× thì EXIT_ARENA ngay."""
+        state = zobo.ZoboRunState(submode="farm_1x")
+        obs_wrong = zobo.ZoboFrameObservation(screen="arena", arena_tier="200x", lockon_available=True)
+        act_wrong, _ = zobo.decide_zobo_action(obs_wrong, state, now=1.0)
+        self.assertEqual(act_wrong, "EXIT_ARENA")
+
+        obs_1x = zobo.ZoboFrameObservation(screen="arena", arena_tier="1x", enrage_available=True)
+        act_1x, _ = zobo.decide_zobo_action(obs_1x, state, now=2.0)
+        self.assertEqual(act_1x, "FARM_1X_TICK")
+
+    def test_auto_full_switches_to_1x_when_out_of_lockon_and_back_to_200x(self):
+        """Auto Đầy Đủ: hết Lock On ở 200× -> thoát về 1× farm đủ giờ -> chuyển lại sang 200×."""
+        state = zobo.ZoboRunState(submode="auto_full", farm_duration_sec=60.0, auto_goal="hunt_200x")
+        obs_no_buff = zobo.ZoboFrameObservation(
+            screen="arena", arena_tier="200x", lockon_available=False, enrage_available=False
+        )
+        act1, _ = zobo.decide_zobo_action(obs_no_buff, state, now=10.0)
+        self.assertEqual(act1, "EXIT_ARENA")
+        self.assertEqual(state.auto_goal, "farm_1x")
+
+        # Ra Lobby đang ở 200× -> tự chuyển về 1×
+        obs_lobby_200 = zobo.ZoboFrameObservation(screen="lobby", arena_tier="200x")
+        act2, _ = zobo.decide_zobo_action(obs_lobby_200, state, now=11.0)
+        self.assertEqual(act2, "LOBBY_SWITCH_TO_1X")
+
+        # Vào 1× farm đủ 60s -> thoát để chuyển lại 200×
+        obs_1x = zobo.ZoboFrameObservation(screen="arena", arena_tier="1x", enrage_available=True)
+        self.assertEqual(zobo.decide_zobo_action(obs_1x, state, now=20.0)[0], "FARM_1X_TICK")
+        act_done, _ = zobo.decide_zobo_action(obs_1x, state, now=81.0)
+        self.assertEqual(act_done, "EXIT_ARENA")
+        self.assertEqual(state.auto_goal, "hunt_200x")
+
+    def test_unknown_screen_triggers_safe_pause(self):
+        """Màn hình lạ quá 3s -> SAFE_PAUSE, tuyệt đối không tap mù."""
+        state = zobo.ZoboRunState(submode="hunt_200x")
+        obs_unk = zobo.ZoboFrameObservation(screen="unknown")
+        self.assertEqual(zobo.decide_zobo_action(obs_unk, state, now=10.0)[0], "WAIT")
+        self.assertEqual(zobo.decide_zobo_action(obs_unk, state, now=13.5)[0], "SAFE_PAUSE")
+
+    def test_vision_pipeline_safety_on_synthetic_frame(self):
+        """Kiểm tra analyze_zobo_frame và track_shaman_local_roi không crash trên ảnh giả lập."""
+        tpls = assets.get_zobo_templates()
+        self.assertIn("lockon", tpls)
+        self.assertIn("enrage", tpls)
+        self.assertIn("shaman", tpls)
+        self.assertIn("shaman_mask", tpls)
+
+        dummy = np.random.randint(40, 180, (720, 400, 3), dtype=np.uint8)
+        obs = zobo.analyze_zobo_frame(dummy, tpls, scan_shaman=True)
+        self.assertIn(obs.screen, ("lobby", "arena", "unknown"))
+
+        local = zobo.track_shaman_local_roi(dummy[200:350, 100:250], 100, 200, tpls, 0.78)
+        self.assertIsInstance(local, zobo.ShamanMatch)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

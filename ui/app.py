@@ -25,6 +25,7 @@ from core.adb_manager import ADBManager
 from modules.rally import run_rally_loop
 from modules.fishing import run_fishing_loop
 from modules.adventure import run_adventure_loop
+from modules.zobo import run_zobo_loop
 
 ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("blue")
@@ -210,6 +211,20 @@ class AutoApp(ctk.CTk):
             "Lv.3 (+4 · 1.9M Bạc)": 4,
             "Lv.4 (+6 · 5M Bạc)": 6,
             "Lv.5 (+8 · 14M Bạc)": 8,
+        }
+        self.zobo_submode: str = getattr(config, "ZOBO_DEFAULT_SUBMODE", "dry_run")
+        self.zobo_max_fire_sec: float = float(getattr(config, "ZOBO_DEFAULT_MAX_FIRE_SEC", 7.0))
+        self.zobo_use_enrage_200x: bool = bool(getattr(config, "ZOBO_USE_ENRAGE_IN_200X_DEFAULT", True))
+        self._zobo_submode_map: Dict[str, str] = {
+            "Dry-Run 200× (0 xu · Test)": "dry_run",
+            "Farm Buff 1×": "farm_1x",
+            "Săn Shaman 200×": "hunt_200x",
+            "Auto Đầy Đủ (1× ↔ 200×)": "auto_full",
+        }
+        self._zobo_fire_sec_map: Dict[str, float] = {
+            "5s (Tiết kiệm xu)": 5.0,
+            "7s (Còn 8s Lock On · Mặc định)": 7.0,
+            "9s (Còn 6s Lock On)": 9.0,
         }
         self.selected_hotkey: str = getattr(config, "DEFAULT_HOTKEY", "F8")
         self._hotkey_handle = None
@@ -613,7 +628,20 @@ class AutoApp(ctk.CTk):
             text_color=TEXT_MUTED,
             command=lambda: self._select_mode("adventure"),
         )
-        self.btn_mode_adventure.pack(side="left", fill="x", expand=True)
+        self.btn_mode_adventure.pack(side="left", fill="x", expand=True, padx=(0, 2))
+
+        self.btn_mode_zobo = ctk.CTkButton(
+            mode_inner,
+            text="Zobo",
+            height=30,
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            fg_color="transparent",
+            hover_color="#182030",
+            corner_radius=6,
+            text_color=TEXT_MUTED,
+            command=lambda: self._select_mode("zobo"),
+        )
+        self.btn_mode_zobo.pack(side="left", fill="x", expand=True)
 
         # Đường kẻ phân cách mảnh
         ctk.CTkFrame(self.card_control, height=1, fg_color=BORDER_SUBTLE).pack(fill="x", padx=12, pady=(0, 8))
@@ -696,6 +724,72 @@ class AutoApp(ctk.CTk):
         self.opt_adv_torch.set("Lv.1 (+0 · Mặc định)")
         self.opt_adv_torch.pack(side="left", fill="x", expand=True)
 
+        # Tùy chọn riêng cho Auto Zobo Shooter
+        self.row_zobo_submode = ctk.CTkFrame(self.options_container, fg_color="transparent")
+        ctk.CTkLabel(
+            self.row_zobo_submode,
+            text="Chế độ",
+            width=64,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            text_color=TEXT_SUBTLE,
+            anchor="w",
+        ).pack(side="left")
+        self.opt_zobo_submode = ctk.CTkOptionMenu(
+            self.row_zobo_submode,
+            values=list(self._zobo_submode_map.keys()),
+            height=28,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            fg_color=BTN_GHOST_BG,
+            button_color=BTN_GHOST_BORDER,
+            button_hover_color=BTN_GHOST_HOVER,
+            dropdown_fg_color=BG_SURFACE,
+            dropdown_hover_color=BTN_GHOST_HOVER,
+            dropdown_text_color=TEXT_PRIMARY,
+            text_color=TEXT_PRIMARY,
+            corner_radius=7,
+            dynamic_resizing=False,
+            command=self._on_zobo_submode_changed,
+        )
+        self.opt_zobo_submode.set("Dry-Run 200× (0 xu · Test)")
+        self.opt_zobo_submode.pack(side="left", fill="x", expand=True)
+
+        self.row_zobo_fire = ctk.CTkFrame(self.options_container, fg_color="transparent")
+        ctk.CTkLabel(
+            self.row_zobo_fire,
+            text="Bắn tối đa",
+            width=64,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            text_color=TEXT_SUBTLE,
+            anchor="w",
+        ).pack(side="left")
+        self.opt_zobo_fire = ctk.CTkOptionMenu(
+            self.row_zobo_fire,
+            values=list(self._zobo_fire_sec_map.keys()),
+            height=28,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            fg_color=BTN_GHOST_BG,
+            button_color=BTN_GHOST_BORDER,
+            button_hover_color=BTN_GHOST_HOVER,
+            dropdown_fg_color=BG_SURFACE,
+            dropdown_hover_color=BTN_GHOST_HOVER,
+            dropdown_text_color=TEXT_PRIMARY,
+            text_color=TEXT_PRIMARY,
+            corner_radius=7,
+            dynamic_resizing=False,
+            command=self._on_zobo_fire_changed,
+        )
+        self.opt_zobo_fire.set("7s (Còn 8s Lock On · Mặc định)")
+        self.opt_zobo_fire.pack(side="left", fill="x", expand=True)
+
+        self.row_zobo_enrage, self.btn_zobo_enrage_on, self.btn_zobo_enrage_off = self._make_segmented_row(
+            self.options_container,
+            "Cuồng Nộ",
+            "Bật ở 200×",
+            "Chỉ 1×",
+            lambda: self._set_zobo_enrage_200x(True),
+            lambda: self._set_zobo_enrage_200x(False),
+        )
+
         # 1 dòng gợi ý ngắn gọn duy nhất
         self.lbl_mode_hint = ctk.CTkLabel(
             self.card_control,
@@ -718,6 +812,10 @@ class AutoApp(ctk.CTk):
         elif self.selected_mode == "fishing":
             click_txt = "Phản xạ 0.02s (tạm giữ chuột khi giật)" if self.fishing_click_mode == "mouse" else "ADB ngầm (trễ ~300ms)"
             self.lbl_mode_hint.configure(text=f"{click_txt} · Không che hoặc thu nhỏ giả lập")
+        elif self.selected_mode == "zobo":
+            cap_txt = "MSS siêu tốc (~120ms thoát KS)" if self.capture_mode == "mss" else "ADB chạy ngầm"
+            sub_label = self.opt_zobo_submode.get() if hasattr(self, "opt_zobo_submode") else "Dry-Run 200×"
+            self.lbl_mode_hint.configure(text=f"{sub_label} · {cap_txt}")
         else:
             cap_txt = "Chạy ngầm ADB (che/thu nhỏ vẫn chạy, tắt Eco Mode)" if self.capture_mode == "adb" else "Hiển thị MSS (không che/thu nhỏ giả lập)"
             strat_label = self.opt_adv_strategy.get() if hasattr(self, "opt_adv_strategy") else "Tối ưu Bạc (EV)"
@@ -728,6 +826,9 @@ class AutoApp(ctk.CTk):
         self.row_fishing.pack_forget()
         self.row_adv_strategy.pack_forget()
         self.row_adv_torch.pack_forget()
+        self.row_zobo_submode.pack_forget()
+        self.row_zobo_fire.pack_forget()
+        self.row_zobo_enrage.pack_forget()
 
         if self.selected_mode == "rally":
             self.row_capture.pack(fill="x", pady=(0, 4))
@@ -737,7 +838,38 @@ class AutoApp(ctk.CTk):
             self.row_adv_strategy.pack(fill="x", pady=(0, 6))
             self.row_adv_torch.pack(fill="x", pady=(0, 6))
             self.row_capture.pack(fill="x", pady=(0, 4))
+        elif self.selected_mode == "zobo":
+            self.row_zobo_submode.pack(fill="x", pady=(0, 6))
+            self.row_zobo_fire.pack(fill="x", pady=(0, 6))
+            self.row_zobo_enrage.pack(fill="x", pady=(0, 6))
+            self.row_capture.pack(fill="x", pady=(0, 4))
 
+        self._update_mode_hint()
+
+    def _on_zobo_submode_changed(self, label: str) -> None:
+        if self.is_running:
+            return
+        self.zobo_submode = self._zobo_submode_map.get(label, "dry_run")
+        self.log(f"Zobo: Chế độ -> {label}")
+        self._update_mode_hint()
+
+    def _on_zobo_fire_changed(self, label: str) -> None:
+        if self.is_running:
+            return
+        self.zobo_max_fire_sec = float(self._zobo_fire_sec_map.get(label, 7.0))
+        self.log(f"Zobo: Thời gian bắn tối đa -> {self.zobo_max_fire_sec:.1f}s")
+        self._update_mode_hint()
+
+    def _set_zobo_enrage_200x(self, enabled: bool) -> None:
+        if self.is_running:
+            return
+        self.zobo_use_enrage_200x = bool(enabled)
+        if enabled:
+            self._update_pair_style(self.btn_zobo_enrage_on, self.btn_zobo_enrage_off)
+            self.log("Zobo: Cuồng Nộ ở 200× -> Bật (dùng cả 2 buff)")
+        else:
+            self._update_pair_style(self.btn_zobo_enrage_off, self.btn_zobo_enrage_on)
+            self.log("Zobo: Cuồng Nộ ở 200× -> Tắt (chỉ dùng ở 1×)")
         self._update_mode_hint()
 
     def _on_adventure_strategy_changed(self, label: str) -> None:
@@ -790,6 +922,7 @@ class AutoApp(ctk.CTk):
         self.btn_mode_rally.configure(**inactive_cfg)
         self.btn_mode_fishing.configure(**inactive_cfg)
         self.btn_mode_adventure.configure(**inactive_cfg)
+        self.btn_mode_zobo.configure(**inactive_cfg)
 
         if mode == "rally":
             self.btn_mode_rally.configure(**active_cfg)
@@ -800,6 +933,9 @@ class AutoApp(ctk.CTk):
         elif mode == "adventure":
             self.btn_mode_adventure.configure(**active_cfg)
             self.log("Chế độ: Auto Phiêu Lưu")
+        elif mode == "zobo":
+            self.btn_mode_zobo.configure(**active_cfg)
+            self.log("Chế độ: Auto Zobo Shooter")
 
         self._refresh_option_rows()
 
@@ -1218,12 +1354,17 @@ class AutoApp(ctk.CTk):
             self.btn_mode_rally,
             self.btn_mode_fishing,
             self.btn_mode_adventure,
+            self.btn_mode_zobo,
             self.btn_cap_mss,
             self.btn_cap_adb,
             self.btn_fish_mouse,
             self.btn_fish_adb,
             self.opt_adv_strategy,
             self.opt_adv_torch,
+            self.opt_zobo_submode,
+            self.opt_zobo_fire,
+            self.btn_zobo_enrage_on,
+            self.btn_zobo_enrage_off,
         ):
             widget.configure(state=state)
 
@@ -1235,7 +1376,9 @@ class AutoApp(ctk.CTk):
             return
 
         mode = self.selected_mode
-        needs_visible_window = (mode == "fishing") or (mode in ("rally", "adventure") and self.capture_mode == "mss")
+        needs_visible_window = (mode == "fishing") or (
+            mode in ("rally", "adventure", "zobo") and self.capture_mode == "mss"
+        )
         if needs_visible_window and self.selected_hwnd is None:
             self.log("[Lỗi] Chế độ MSS / Câu Cá cần chọn một Cửa sổ giả lập (hoặc chuyển Đọc ảnh sang 'Chạy ngầm (ADB)').")
             return
@@ -1255,6 +1398,7 @@ class AutoApp(ctk.CTk):
             "rally": "Auto Rally (Chat Liên Minh)",
             "fishing": "Auto Câu Cá",
             "adventure": "Auto Phiêu Lưu",
+            "zobo": "Auto Zobo Shooter",
         }
         self.log(f"Bắt đầu: {mode_names.get(mode, mode)} · ADB: {self.adb.active_serial}")
 
@@ -1286,6 +1430,18 @@ class AutoApp(ctk.CTk):
                         capture_mode=self.capture_mode,
                         strategy=self.adventure_strategy,
                         torch_bonus_override=self.adventure_torch_override,
+                    )
+                elif mode == "zobo":
+                    run_zobo_loop(
+                        self.adb,
+                        self.get_current_viewport,
+                        self.stop_event,
+                        self.log,
+                        capture_mode=self.capture_mode,
+                        click_mode="mouse" if self.capture_mode == "mss" else "adb",
+                        submode=self.zobo_submode,
+                        max_fire_sec=self.zobo_max_fire_sec,
+                        use_enrage_200x=self.zobo_use_enrage_200x,
                     )
             except Exception as e:
                 self.log(f"[Lỗi tiến trình] {e}")
