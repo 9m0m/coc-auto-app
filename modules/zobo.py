@@ -1086,7 +1086,18 @@ def run_zobo_loop(
                     desc=f"Vào Arena (Lượt #{state.hops_count})",
                     log_cb=log_cb,
                 )
-                _sleep_check(float(getattr(config, "ZOBO_ARENA_ENTER_WAIT_SEC", 0.65)), stop_event)
+                # Chờ game load xong vào Arena (tối đa 2.8s) để tránh click đúp nút Bắt Đầu Ngay / > lúc đang chuyển cảnh
+                if _sleep_check(float(getattr(config, "ZOBO_ARENA_ENTER_WAIT_SEC", 0.45)), stop_event):
+                    break
+                enter_deadline = time.time() + float(getattr(config, "ZOBO_ARENA_ENTER_MAX_WAIT_SEC", 2.80))
+                while time.time() < enter_deadline and not stop_event.is_set():
+                    wait_frame = safe_grab(sct, {"left": vx, "top": vy, "width": vw, "height": vh})
+                    if wait_frame is not None and wait_frame.size > 0:
+                        wait_obs = analyze_zobo_frame(wait_frame, templates, scan_shaman=False)
+                        if wait_obs.screen == "arena":
+                            break
+                    if _sleep_check(0.15, stop_event):
+                        break
 
             elif action == "ACTIVATE_AND_FIRE_SHAMAN":
                 # Bấm Cuồng Nộ trước (nếu bật) rồi bấm Khóa Mục Tiêu + Tap thẳng vào Shaman
