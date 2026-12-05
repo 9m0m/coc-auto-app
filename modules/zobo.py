@@ -363,11 +363,53 @@ def match_template_multiscale(
     return best_score, best_cx, best_cy, best_scale
 
 
+def detect_lobby_arrow(frame: np.ndarray, side: str) -> Optional[Tuple[float, float]]:
+    """Tự động tìm tâm nút mũi tên chuyển phòng (< hoặc >) ở Lobby để bấm chuẩn trên mọi tỉ lệ giả lập."""
+    if frame is None or frame.size == 0:
+        return None
+    fh, fw = frame.shape[:2]
+    rel = (
+        getattr(config, "ZOBO_LOBBY_LEFT_ARROW_ROI_REL", (0.030, 0.545, 0.220, 0.650))
+        if side == "left"
+        else getattr(config, "ZOBO_LOBBY_RIGHT_ARROW_ROI_REL", (0.740, 0.545, 0.960, 0.650))
+    )
+    crop, ox, oy = crop_rel(frame, rel)
+    if crop is None or crop.size == 0:
+        return None
+    try:
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        white = ((hsv[:, :, 1] < 30) & (hsv[:, :, 2] > 230)).astype(np.uint8)
+        num_l, _, stats, centroids = cv2.connectedComponentsWithStats(white)
+        min_area = int(getattr(config, "ZOBO_LOBBY_ARROW_MIN_AREA", 80))
+        max_area = int(getattr(config, "ZOBO_LOBBY_ARROW_MAX_AREA", 1800))
+        best_pos: Optional[Tuple[float, float]] = None
+        best_area = 0
+        for idx in range(1, num_l):
+            area = int(stats[idx, cv2.CC_STAT_AREA])
+            bw = int(stats[idx, cv2.CC_STAT_WIDTH])
+            bh = int(stats[idx, cv2.CC_STAT_HEIGHT])
+            if (
+                min_area <= area <= max_area
+                and 8 <= bw <= 70
+                and 12 <= bh <= 80
+                and 0.35 <= (float(bw) / float(max(1, bh))) <= 1.25
+            ):
+                if area > best_area:
+                    best_area = area
+                    rx = max(0.02, min(0.98, float(ox + centroids[idx][0]) / float(fw)))
+                    ry = max(0.10, min(0.90, float(oy + centroids[idx][1]) / float(fh)))
+                    best_pos = (rx, ry)
+        return best_pos
+    except cv2.error as exc:
+        logger.warning(f"Lỗi tìm mũi tên chuyển phòng Lobby ({side}): {exc}")
+        return None
+
+
 def detect_arena_tier(frame: np.ndarray, screen: str) -> str:
     """
     Phân biệt phòng 1× hay 200×:
-    - Ở Lobby: đọc vị trí chấm vàng trên thanh 8 chấm (chấm #1 <= 0.21 là 1×, chấm #8 >= 0.84 là 200×),
-      tránh nhầm với các phòng 2×/5×/10× cũng có ô màu vàng.
+    - Ở Lobby: đếm vị trí tương đối của chấm vàng trên hàng chấm chọn phòng (chống lệch tỉ lệ/DPI/toolbar),
+      chấm #0 (left=0) là 1×, chấm #7 (left=7) là 200×.
     - Ở Arena: kiểm tra màu HSV của nhãn hệ số ở góc trên.
     """
     if frame is None or frame.size == 0:
@@ -376,7 +418,7 @@ def detect_arena_tier(frame: np.ndarray, screen: str) -> str:
     if screen == "lobby":
         dots_crop, _, _ = crop_rel(
             frame,
-            getattr(config, "ZOBO_LOBBY_DOTS_REL", (0.240, 0.640, 0.760, 0.700)),
+            getattr(config, "ZOBO_LOBBY_DOTS_REL", (0.180, 0.635, 0.820, 0.705)),
         )
         if dots_crop is not None and dots_crop.size > 0:
             try:
@@ -386,10 +428,41 @@ def detect_arena_tier(frame: np.ndarray, screen: str) -> str:
                     np.array(getattr(config, "HSV_ZOBO_PILL_1X_YELLOW_LOWER", [18, 120, 170]), dtype=np.uint8),
                     np.array(getattr(config, "HSV_ZOBO_PILL_1X_YELLOW_UPPER", [36, 255, 255]), dtype=np.uint8),
                 )
-                _, xs = np.where(mask > 0)
+                ys, xs = np.where(mask > 0)
                 min_px = int(getattr(config, "ZOBO_LOBBY_DOT_MIN_PX", 12))
                 if xs.size >= min_px:
-                    dot_x_rel = float(np.mean(xs)) / float(dots_crop.shape[1])
+                    yx = float(np.mean(xs))
+                    yy = float(np.mean(ys))
+                    ch = dots_crop.shape[0]
+                    by1 = max(0, int(yy - 18))
+                    by2 = min(ch, int(yy + 18))
+                    dark_max = int(getattr(config, "ZOBO_LOBBY_DOT_DARK_VAL_MAX", 70))
+                    dark = (hsv[by1:by2, :, 2] < dark_max).astype(np.uint8)
+                    num_l, _, stats, centroids = cv2.connectedComponentsWithStats(dark)
+                    dot_xs: List[float] = []
+                    for idx in range(1, num_l):
+                        area = int(stats[idx, cv2.CC_STAT_AREA])
+                        bw = int(stats[idx, cv2.CC_STAT_WIDTH])
+                        bh = int(stats[idx, cv2.CC_STAT_HEIGHT])
+                        if 20 <= area <= 1200 and 0.55 <= (float(bw) / float(max(1, bh))) <= 1.75 and 6 <= bw <= 35:
+                            dot_xs.append(float(centroids[idx][0]))
+                    dot_xs.sort()
+                    merge_px = float(getattr(config, "ZOBO_LOBBY_DOT_MERGE_PX", 10.0))
+                    merged: List[float] = []
+                    for dx in dot_xs:
+                        if not merged or abs(dx - merged[-1]) > merge_px:
+                            merged.append(dx)
+                    if len(merged) >= 4:
+                        left_cnt = sum(1 for dx in merged if dx < yx - merge_px)
+                        target_200_idx = int(getattr(config, "ZOBO_LOBBY_200X_DOT_INDEX", 7))
+                        if left_cnt == 0:
+                            return "1x"
+                        if left_cnt == target_200_idx:
+                            return "200x"
+                        return "other"
+
+                    # Fallback khi ảnh quá mờ không tách đủ chấm tròn
+                    dot_x_rel = yx / float(dots_crop.shape[1])
                     if dot_x_rel <= float(getattr(config, "ZOBO_LOBBY_DOT_1X_MAX_X", 0.21)):
                         return "1x"
                     if dot_x_rel >= float(getattr(config, "ZOBO_LOBBY_DOT_200X_MIN_X", 0.84)):
@@ -1138,24 +1211,30 @@ def run_zobo_loop(
                 _sleep_check(0.25, stop_event)
 
             elif action == "LOBBY_SWITCH_TO_1X":
+                arrow_pos = detect_lobby_arrow(frame, "left")
+                tap_x = arrow_pos[0] if arrow_pos is not None else float(getattr(config, "ZOBO_LOBBY_PREV_X", 0.130))
+                tap_y = arrow_pos[1] if arrow_pos is not None else float(getattr(config, "ZOBO_LOBBY_PREV_Y", 0.595))
                 _tap_point(
                     eff_click,
                     adb,
                     vp,
-                    getattr(config, "ZOBO_LOBBY_PREV_X", 0.110),
-                    getattr(config, "ZOBO_LOBBY_PREV_Y", 0.600),
+                    tap_x,
+                    tap_y,
                     desc="Chuyển phòng trái (<)",
                     log_cb=None,
                 )
                 _sleep_check(float(getattr(config, "ZOBO_LOBBY_SWITCH_STEP_DELAY_SEC", 0.25)), stop_event)
 
             elif action == "LOBBY_SWITCH_TO_200X":
+                arrow_pos = detect_lobby_arrow(frame, "right")
+                tap_x = arrow_pos[0] if arrow_pos is not None else float(getattr(config, "ZOBO_LOBBY_NEXT_X", 0.860))
+                tap_y = arrow_pos[1] if arrow_pos is not None else float(getattr(config, "ZOBO_LOBBY_NEXT_Y", 0.595))
                 _tap_point(
                     eff_click,
                     adb,
                     vp,
-                    getattr(config, "ZOBO_LOBBY_NEXT_X", 0.890),
-                    getattr(config, "ZOBO_LOBBY_NEXT_Y", 0.600),
+                    tap_x,
+                    tap_y,
                     desc="Chuyển phòng phải (>)",
                     log_cb=None,
                 )
