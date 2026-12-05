@@ -234,13 +234,44 @@ def match_template_multiscale(
 
 
 def detect_arena_tier(frame: np.ndarray, screen: str) -> str:
-    """Phân biệt phòng 1× (nhãn vàng) hay 200× (nhãn cầu vồng/xanh lam) ở Lobby hoặc Arena."""
+    """
+    Phân biệt phòng 1× hay 200×:
+    - Ở Lobby: đọc vị trí chấm vàng trên thanh 8 chấm (chấm #1 <= 0.21 là 1×, chấm #8 >= 0.84 là 200×),
+      tránh nhầm với các phòng 2×/5×/10× cũng có ô màu vàng.
+    - Ở Arena: kiểm tra màu HSV của nhãn hệ số ở góc trên.
+    """
     if frame is None or frame.size == 0:
         return "other"
+
+    if screen == "lobby":
+        dots_crop, _, _ = crop_rel(
+            frame,
+            getattr(config, "ZOBO_LOBBY_DOTS_REL", (0.240, 0.640, 0.760, 0.700)),
+        )
+        if dots_crop is not None and dots_crop.size > 0:
+            try:
+                hsv = cv2.cvtColor(dots_crop, cv2.COLOR_BGR2HSV)
+                mask = cv2.inRange(
+                    hsv,
+                    np.array(getattr(config, "HSV_ZOBO_PILL_1X_YELLOW_LOWER", [18, 120, 170]), dtype=np.uint8),
+                    np.array(getattr(config, "HSV_ZOBO_PILL_1X_YELLOW_UPPER", [36, 255, 255]), dtype=np.uint8),
+                )
+                _, xs = np.where(mask > 0)
+                min_px = int(getattr(config, "ZOBO_LOBBY_DOT_MIN_PX", 12))
+                if xs.size >= min_px:
+                    dot_x_rel = float(np.mean(xs)) / float(dots_crop.shape[1])
+                    if dot_x_rel <= float(getattr(config, "ZOBO_LOBBY_DOT_1X_MAX_X", 0.21)):
+                        return "1x"
+                    if dot_x_rel >= float(getattr(config, "ZOBO_LOBBY_DOT_200X_MIN_X", 0.84)):
+                        return "200x"
+                    return "other"
+            except cv2.error as exc:
+                logger.warning(f"Lỗi đọc chấm chọn phòng Lobby Zobo: {exc}")
+
     pill_rel = (
-        getattr(config, "ZOBO_ARENA_PILL_REL", (0.520, 0.035, 0.720, 0.095))
+        getattr(config, "ZOBO_ARENA_PILL_REL", (0.550, 0.015, 0.720, 0.065))
         if screen == "arena"
-        else getattr(config, "ZOBO_LOBBY_PILL_REL", (0.500, 0.575, 0.760, 0.635))
+        else getattr(config, "ZOBO_LOBBY_PILL_REL", (0.580, 0.570, 0.790, 0.625))
     )
     pill_crop, _, _ = crop_rel(frame, pill_rel)
     if pill_crop is None or pill_crop.size == 0:
