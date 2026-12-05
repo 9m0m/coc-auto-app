@@ -590,10 +590,12 @@ class AutoApp(ctk.CTk):
 
         mode_inner = ctk.CTkFrame(mode_track, fg_color="transparent")
         mode_inner.pack(fill="x", padx=3, pady=3)
+        mode_inner.grid_columnconfigure((0, 1, 2, 3), weight=1, uniform="mode_tab")
 
         self.btn_mode_rally = ctk.CTkButton(
             mode_inner,
-            text="Auto Rally",
+            text="Rally",
+            width=10,
             height=30,
             font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
             fg_color=ACCENT_BLUE,
@@ -602,11 +604,12 @@ class AutoApp(ctk.CTk):
             text_color="#ffffff",
             command=lambda: self._select_mode("rally"),
         )
-        self.btn_mode_rally.pack(side="left", fill="x", expand=True, padx=(0, 2))
+        self.btn_mode_rally.grid(row=0, column=0, sticky="ew", padx=(0, 2))
 
         self.btn_mode_fishing = ctk.CTkButton(
             mode_inner,
             text="Câu Cá",
+            width=10,
             height=30,
             font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
             fg_color="transparent",
@@ -615,11 +618,12 @@ class AutoApp(ctk.CTk):
             text_color=TEXT_MUTED,
             command=lambda: self._select_mode("fishing"),
         )
-        self.btn_mode_fishing.pack(side="left", fill="x", expand=True, padx=(0, 2))
+        self.btn_mode_fishing.grid(row=0, column=1, sticky="ew", padx=(0, 2))
 
         self.btn_mode_adventure = ctk.CTkButton(
             mode_inner,
             text="Phiêu Lưu",
+            width=10,
             height=30,
             font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
             fg_color="transparent",
@@ -628,11 +632,12 @@ class AutoApp(ctk.CTk):
             text_color=TEXT_MUTED,
             command=lambda: self._select_mode("adventure"),
         )
-        self.btn_mode_adventure.pack(side="left", fill="x", expand=True, padx=(0, 2))
+        self.btn_mode_adventure.grid(row=0, column=2, sticky="ew", padx=(0, 2))
 
         self.btn_mode_zobo = ctk.CTkButton(
             mode_inner,
             text="Zobo",
+            width=10,
             height=30,
             font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
             fg_color="transparent",
@@ -641,7 +646,7 @@ class AutoApp(ctk.CTk):
             text_color=TEXT_MUTED,
             command=lambda: self._select_mode("zobo"),
         )
-        self.btn_mode_zobo.pack(side="left", fill="x", expand=True)
+        self.btn_mode_zobo.grid(row=0, column=3, sticky="ew")
 
         # Đường kẻ phân cách mảnh
         ctk.CTkFrame(self.card_control, height=1, fg_color=BORDER_SUBTLE).pack(fill="x", padx=12, pady=(0, 8))
