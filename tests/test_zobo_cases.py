@@ -49,7 +49,9 @@ class TestZoboShooterFSM(unittest.TestCase):
         )
         act1, _ = zobo.decide_zobo_action(obs_empty, state, now=10.0)
         self.assertEqual(act1, "WAIT")
-        act2, _ = zobo.decide_zobo_action(obs_empty, state, now=10.95)
+        act_mid, _ = zobo.decide_zobo_action(obs_empty, state, now=11.5)
+        self.assertEqual(act_mid, "WAIT")
+        act2, _ = zobo.decide_zobo_action(obs_empty, state, now=12.6)
         self.assertEqual(act2, "EXIT_ARENA")
 
     def test_hunt_200x_shaman_ks_at_2s_exits_immediately(self):
