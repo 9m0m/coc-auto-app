@@ -430,7 +430,7 @@ def detect_arena_tier(frame: np.ndarray, screen: str) -> str:
 
 
 def _check_shaman_body_color_guard(frame: np.ndarray, cx: int, cy: int, radius: int) -> bool:
-    """Kiểm tra màu xanh lá/tím đặc trưng của thân Boss Shaman quanh mặt nạ để chống nhận nhầm quái nhỏ."""
+    """Kiểm tra màu xanh lá+tím của thân Shaman HOẶC vòng đỏ của bong bóng cảnh báo Boss quanh mặt nạ."""
     if frame is None or frame.size == 0:
         return False
     fh, fw = frame.shape[:2]
@@ -453,7 +453,13 @@ def _check_shaman_body_color_guard(frame: np.ndarray, cx: int, cy: int, radius: 
     )
     min_green = float(getattr(config, "ZOBO_SHAMAN_COLOR_GUARD_MIN_GREEN", 0.015))
     min_purple = float(getattr(config, "ZOBO_SHAMAN_COLOR_GUARD_MIN_PURPLE", 0.015))
-    return green_r >= min_green and purple_r >= min_purple
+    if green_r >= min_green and purple_r >= min_purple:
+        return True
+
+    # Trường hợp Shaman nằm trong bong bóng cảnh báo viền đỏ ở 4 góc (chưa lộ lá xanh)
+    red_r1 = _hsv_ratio(patch, [0, 120, 120], [10, 255, 255])
+    red_r2 = _hsv_ratio(patch, [168, 120, 120], [180, 255, 255])
+    return (red_r1 + red_r2) >= float(getattr(config, "ZOBO_SHAMAN_RED_BUBBLE_MIN_RATIO", 0.080))
 
 
 def detect_shaman_full(
@@ -469,14 +475,14 @@ def detect_shaman_full(
     if frame is None or frame.size == 0:
         return ShamanMatch()
 
-    scan_rel = getattr(config, "ZOBO_ARENA_SCAN_REL", (0.015, 0.250, 0.960, 0.800))
+    scan_rel = getattr(config, "ZOBO_ARENA_SCAN_REL", (0.005, 0.200, 0.995, 0.810))
     scan_crop, ox, oy = crop_rel(frame, scan_rel)
     if scan_crop is None or scan_crop.size == 0:
         return ShamanMatch()
 
     # Detector A: Full Shaman icon / red spawn alert bubble
     shaman_tpl = templates.get("shaman")
-    bubble_thresh = float(getattr(config, "ZOBO_SHAMAN_BUBBLE_THRESHOLD", 0.58))
+    bubble_thresh = float(getattr(config, "ZOBO_SHAMAN_BUBBLE_THRESHOLD", 0.52))
     scales_a = list(getattr(config, "ZOBO_SHAMAN_SCALES", [0.50, 0.62, 0.76, 0.90, 1.06]))
     best_raw_score = 0.0
     if shaman_tpl is not None and shaman_tpl.size > 0:
@@ -494,7 +500,7 @@ def detect_shaman_full(
 
     # Detector B: Tight wooden mask (normal + horizontal flip) + green AND purple body color guard
     mask_tpl = templates.get("shaman_mask")
-    sprite_thresh = float(getattr(config, "ZOBO_SHAMAN_SPRITE_THRESHOLD", 0.60))
+    sprite_thresh = float(getattr(config, "ZOBO_SHAMAN_SPRITE_THRESHOLD", 0.58))
     scales_b = list(getattr(config, "ZOBO_SHAMAN_SPRITE_SCALES", [0.48, 0.58, 0.70, 0.84]))
     if mask_tpl is not None and mask_tpl.size > 0:
         candidates: List[Tuple[str, np.ndarray]] = [
