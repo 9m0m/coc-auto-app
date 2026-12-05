@@ -473,10 +473,12 @@ def detect_shaman_full(
 
     # Detector A: Full Shaman icon / red spawn alert bubble
     shaman_tpl = templates.get("shaman")
-    bubble_thresh = float(getattr(config, "ZOBO_SHAMAN_BUBBLE_THRESHOLD", 0.54))
-    scales_a = list(getattr(config, "ZOBO_SHAMAN_SCALES", [0.55, 0.66, 0.78, 0.92, 1.08]))
+    bubble_thresh = float(getattr(config, "ZOBO_SHAMAN_BUBBLE_THRESHOLD", 0.53))
+    scales_a = list(getattr(config, "ZOBO_SHAMAN_SCALES", [0.45, 0.55, 0.66, 0.78, 0.92, 1.08]))
+    best_raw_score = 0.0
     if shaman_tpl is not None and shaman_tpl.size > 0:
         sc_a, cx_a, cy_a, best_s = match_template_multiscale(scan_crop, shaman_tpl, scales_a)
+        best_raw_score = max(best_raw_score, sc_a)
         if sc_a >= bubble_thresh:
             return ShamanMatch(
                 found=True,
@@ -489,8 +491,8 @@ def detect_shaman_full(
 
     # Detector B: Tight wooden mask (normal + horizontal flip) + green/purple body color guard
     mask_tpl = templates.get("shaman_mask")
-    sprite_thresh = float(getattr(config, "ZOBO_SHAMAN_SPRITE_THRESHOLD", 0.58))
-    scales_b = list(getattr(config, "ZOBO_SHAMAN_SPRITE_SCALES", [0.58, 0.72, 0.88]))
+    sprite_thresh = float(getattr(config, "ZOBO_SHAMAN_SPRITE_THRESHOLD", 0.50))
+    scales_b = list(getattr(config, "ZOBO_SHAMAN_SPRITE_SCALES", [0.38, 0.46, 0.56, 0.68, 0.82]))
     if mask_tpl is not None and mask_tpl.size > 0:
         candidates: List[Tuple[str, np.ndarray]] = [
             ("sprite", mask_tpl),
@@ -499,6 +501,7 @@ def detect_shaman_full(
         best_match = ShamanMatch()
         for src_name, cand_tpl in candidates:
             sc_b, cx_b, cy_b, best_s = match_template_multiscale(scan_crop, cand_tpl, scales_b)
+            best_raw_score = max(best_raw_score, sc_b)
             if sc_b >= sprite_thresh and sc_b > best_match.score:
                 abs_cx = int(ox + cx_b)
                 abs_cy = int(oy + cy_b)
@@ -515,7 +518,7 @@ def detect_shaman_full(
         if best_match.found:
             return best_match
 
-    return ShamanMatch()
+    return ShamanMatch(found=False, score=best_raw_score, source="none")
 
 
 def track_shaman_local_roi(
@@ -828,7 +831,8 @@ def decide_zobo_action(
     scan_limit = float(getattr(config, "ZOBO_SCAN_DURATION_SEC", 0.85))
     if (now - state.scan_start_time) >= scan_limit:
         state.reset_arena_tracking()
-        return "EXIT_ARENA", f"Không thấy Shaman sau {scan_limit:.2f}s -> Thoát ngay (0 xu)"
+        score_hint = f" (max={obs.shaman.score:.2f})" if state.submode == "dry_run" else ""
+        return "EXIT_ARENA", f"Không thấy Shaman sau {scan_limit:.2f}s{score_hint} -> Thoát ngay (0 xu)"
 
     return "WAIT", "Đang quét tìm Shaman trong 200× (0 xu)..."
 
