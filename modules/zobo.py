@@ -480,6 +480,43 @@ def _is_buff_icon_saturated(roi: Optional[np.ndarray]) -> bool:
         return False
 
 
+def detect_densest_zobo_target(
+    frame: np.ndarray,
+) -> Optional[Tuple[float, float, float]]:
+    """
+    Tìm tâm cụm quái Zobo đông nhất trong lòng sàn đấu an toàn (tránh 4 bệ người chơi).
+    Trả về (rel_x, rel_y, density) nếu mật độ >= ZOBO_FARM_MIN_CLUSTER_DENSITY, ngược lại trả về None (sân trống).
+    """
+    if frame is None or frame.size == 0:
+        return None
+    fh, fw = frame.shape[:2]
+    floor_rel = getattr(config, "ZOBO_FARM_FLOOR_REL", (0.220, 0.340, 0.720, 0.670))
+    floor_crop, ox, oy = crop_rel(frame, floor_rel)
+    if floor_crop is None or floor_crop.size == 0:
+        return None
+    try:
+        hsv = cv2.cvtColor(floor_crop, cv2.COLOR_BGR2HSV)
+        min_sat = int(getattr(config, "ZOBO_FARM_ZOBO_MIN_SAT", 55))
+        max_val = int(getattr(config, "ZOBO_FARM_ZOBO_MAX_VAL", 95))
+        zobo_mask = ((hsv[:, :, 1] >= min_sat) | (hsv[:, :, 2] <= max_val)).astype(np.float32)
+
+        ch, cw = zobo_mask.shape[:2]
+        blur_k = max(5, min(int(getattr(config, "ZOBO_FARM_CLUSTER_BLUR_PX", 55)), min(ch, cw)))
+        density_map = cv2.blur(zobo_mask, (blur_k, blur_k))
+        _, max_density, _, max_loc = cv2.minMaxLoc(density_map)
+
+        min_density = float(getattr(config, "ZOBO_FARM_MIN_CLUSTER_DENSITY", 0.14))
+        if float(max_density) < min_density:
+            return None
+
+        rel_x = max(0.0, min(1.0, float(ox + max_loc[0]) / float(fw)))
+        rel_y = max(0.0, min(1.0, float(oy + max_loc[1]) / float(fh)))
+        return rel_x, rel_y, float(max_density)
+    except cv2.error as exc:
+        logger.warning(f"Lỗi tìm cụm quái Zobo 1×: {exc}")
+        return None
+
+
 def analyze_zobo_frame(
     frame: np.ndarray,
     templates: Dict[str, np.ndarray],
@@ -966,6 +1003,13 @@ def run_zobo_loop(
                 _sleep_check(float(getattr(config, "ZOBO_EXIT_WAIT_SEC", 0.55)), stop_event)
 
             elif action == "FARM_1X_TICK":
+                target = detect_densest_zobo_target(frame)
+                if target is None:
+                    # Sân đang trống quái -> không bắn phí xu & không bật Cuồng Nộ phí
+                    _sleep_check(float(getattr(config, "ZOBO_FARM_EMPTY_WAIT_SEC", 0.20)), stop_event)
+                    continue
+
+                target_rx, target_ry, _ = target
                 enrage_cd = float(getattr(config, "ZOBO_ENRAGE_DURATION_SEC", 15.0))
                 if (
                     getattr(config, "ZOBO_USE_ENRAGE_IN_1X", True)
@@ -984,11 +1028,9 @@ def run_zobo_loop(
                     state.last_enrage_time = now
                     _sleep_check(0.08, stop_event)
 
-                # Nhấn giữ liên tục ở giữa sân 1× để bắn mượt (tuyệt đối không bấm Khóa Mục Tiêu)
-                shoot_x = float(getattr(config, "ZOBO_FARM_SHOOT_X", 0.500))
-                shoot_y = float(getattr(config, "ZOBO_FARM_SHOOT_Y", 0.500))
-                hold_sec = float(getattr(config, "ZOBO_FARM_HOLD_SEC", 1.60))
-                _hold_point(eff_click, adb, vp, shoot_x, shoot_y, hold_sec, stop_event)
+                # Nhấn giữ thẳng vào tâm cụm quái đông nhất (tuyệt đối không bấm Khóa Mục Tiêu)
+                hold_sec = float(getattr(config, "ZOBO_FARM_HOLD_SEC", 0.65))
+                _hold_point(eff_click, adb, vp, target_rx, target_ry, hold_sec, stop_event)
 
             elif action == "KEEP_FIRING_SHAMAN":
                 _sleep_check(poll_fight, stop_event)

@@ -159,6 +159,22 @@ class TestZoboShooterFSM(unittest.TestCase):
         local = zobo.track_shaman_local_roi(dummy[200:350, 100:250], 100, 200, tpls, 0.78)
         self.assertIsInstance(local, zobo.ShamanMatch)
 
+    def test_detect_densest_zobo_target_empty_vs_cluster(self):
+        """Sân trống trả về None; có cụm quái đậm màu trả về đúng tọa độ cụm quái."""
+        # Sân trống màu xám nhạt (BGR ~ 195, 190, 200 -> S thấp, V cao)
+        empty = np.full((720, 400, 3), (195, 190, 200), dtype=np.uint8)
+        self.assertIsNone(zobo.detect_densest_zobo_target(empty))
+
+        # Chèn 1 cụm quái màu xanh lá đậm ở góc dưới-trái lòng sân (x~120..180, y~400..460)
+        with_cluster = empty.copy()
+        with_cluster[400:460, 120:180] = (30, 180, 40)
+        res = zobo.detect_densest_zobo_target(with_cluster)
+        self.assertIsNotNone(res)
+        rx, ry, dens = res
+        self.assertGreater(dens, 0.5)
+        self.assertTrue(0.25 <= rx <= 0.50)
+        self.assertTrue(0.50 <= ry <= 0.68)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
