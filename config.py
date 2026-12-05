@@ -596,14 +596,16 @@ DEFAULT_HOTKEY: str = "F8"
 # 8. CẤU HÌNH AUTO ZOBO SHOOTER (SĂN BẮN ZOBO - 1× FARM & 200× SHAMAN)
 # ==============================================================================
 # Chế độ con hỗ trợ: "dry_run", "farm_1x", "hunt_200x", "auto_full"
-ZOBO_DEFAULT_SUBMODE: str = "dry_run"
-ZOBO_USE_ENRAGE_IN_200X_DEFAULT: bool = True
+ZOBO_DEFAULT_SUBMODE: str = "farm_1x"
+ZOBO_USE_ENRAGE_IN_200X_DEFAULT: bool = False
 ZOBO_USE_ENRAGE_IN_1X: bool = True
-ZOBO_LOCKON_DURATION_SEC: float = 15.0
-ZOBO_ENRAGE_DURATION_SEC: float = 15.0
+ZOBO_LOCKON_DURATION_SEC: float = 20.0
+ZOBO_ENRAGE_DURATION_SEC: float = 20.0
 ZOBO_LOCKON_EXIT_REMAINING_SEC: float = 8.0
-ZOBO_DEFAULT_MAX_FIRE_SEC: float = 7.0
-ZOBO_MAX_FIRE_SEC_OPTIONS = [5.0, 7.0, 9.0]
+ZOBO_DEFAULT_MAX_FIRE_SEC: float = 12.0
+ZOBO_MAX_FIRE_SEC_OPTIONS = [8.0, 12.0, 14.5]
+ZOBO_200X_EST_COINS_PER_SEC: float = 686.0
+ZOBO_200X_ENRAGE_SPEED_MULT: float = 2.5
 ZOBO_FARM_1X_DURATION_SEC: float = 180.0
 ZOBO_SCAN_DURATION_SEC: float = 0.85
 ZOBO_CONFIRM_FRAMES: int = 2

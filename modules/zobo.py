@@ -63,8 +63,8 @@ class ZoboRunState:
 
     submode: str = "farm_1x"  # "dry_run" | "farm_1x" | "hunt_200x" | "auto_full"
     use_enrage_1x: bool = True
-    use_enrage_200x: bool = True
-    max_fire_sec: float = 7.0
+    use_enrage_200x: bool = False
+    max_fire_sec: float = 12.0
     farm_duration_sec: float = 180.0
     phase: str = "IDLE"  # "IDLE" | "SCANNING" | "FIGHTING" | "FARMING"
     auto_goal: str = "hunt_200x"  # Dùng cho auto_full: "farm_1x" | "hunt_200x"
@@ -99,6 +99,13 @@ def load_zobo_templates() -> Dict[str, np.ndarray]:
     if _zobo_templates_cache is None:
         _zobo_templates_cache = assets.get_zobo_templates()
     return _zobo_templates_cache
+
+
+def estimate_zobo_coins_spent(elapsed_sec: float, use_enrage: bool = False) -> int:
+    """Ước tính số xu đã tiêu ở phòng 200× theo số đo thực tế (~686 xu/s chỉ Lock On)."""
+    base_rate = float(getattr(config, "ZOBO_200X_EST_COINS_PER_SEC", 686.0))
+    mult = float(getattr(config, "ZOBO_200X_ENRAGE_SPEED_MULT", 2.5)) if use_enrage else 1.0
+    return max(0, int(round(max(0.0, float(elapsed_sec)) * base_rate * mult)))
 
 
 def _sleep_check(seconds: float, stop_event: threading.Event) -> bool:
@@ -756,12 +763,13 @@ def decide_zobo_action(
     # 4a. Đang trong pha chiến đấu với Shaman (MONITOR_FIGHT)
     if state.phase == "FIGHTING":
         elapsed_fire = now - state.fight_start_time
-        # Lớp ngắt 1: Chạm giới hạn thời gian bắn tối đa (mặc định 7.0s = còn 8s Lock On)
+        # Lớp ngắt 1: Chạm giới hạn thời gian bắn tối đa (mặc định 12.0s = còn 8s Lock On)
         if elapsed_fire >= state.max_fire_sec:
+            est_coins = estimate_zobo_coins_spent(elapsed_fire, state.use_enrage_200x)
             state.reset_arena_tracking()
             return (
                 "EXIT_ARENA",
-                f"Đạt trần thời gian bắn {elapsed_fire:.2f}s (>= {state.max_fire_sec:.1f}s) -> Thoát ngay!",
+                f"Thoát Shaman sau {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) · Hết thời gian tối đa ({state.max_fire_sec:.1f}s)",
             )
 
         # Lớp ngắt 2: Shaman biến mất / chết / bị KS
@@ -774,10 +782,11 @@ def decide_zobo_action(
         state.missing_frames += 1
         miss_limit = int(getattr(config, "ZOBO_MISSING_FRAMES_TO_EXIT", 2))
         if state.missing_frames >= miss_limit:
+            est_coins = estimate_zobo_coins_spent(elapsed_fire, state.use_enrage_200x)
             state.reset_arena_tracking()
             return (
                 "EXIT_ARENA",
-                f"Shaman đã chết / bị KS (mất dấu {miss_limit} frame ở {elapsed_fire:.2f}s) -> Thoát ngay!",
+                f"Thoát Shaman sau {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) · Shaman chết / bị KS!",
             )
         return "KEEP_FIRING_SHAMAN", f"Tạm mất dấu Shaman ({state.missing_frames}/{miss_limit} frame)"
 
@@ -912,8 +921,9 @@ def run_zobo_loop(
             ):
                 elapsed_fire = now - state.fight_start_time
                 if elapsed_fire >= state.max_fire_sec:
+                    est_coins = estimate_zobo_coins_spent(elapsed_fire, state.use_enrage_200x)
                     log_cb(
-                        f"Đạt trần {elapsed_fire:.2f}s (>= {state.max_fire_sec:.1f}s) -> Bấm X thoát ngay!"
+                        f"Thoát Shaman sau {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) · Hết thời gian tối đa!"
                     )
                     _tap_point(
                         eff_click,
@@ -981,8 +991,9 @@ def run_zobo_loop(
                 state.missing_frames += 1
                 miss_limit = int(getattr(config, "ZOBO_MISSING_FRAMES_TO_EXIT", 2))
                 if state.missing_frames >= miss_limit:
+                    est_coins = estimate_zobo_coins_spent(elapsed_fire, state.use_enrage_200x)
                     log_cb(
-                        f"Shaman chết / bị KS (mất dấu {miss_limit} frame sau {elapsed_fire:.2f}s) -> Thoát ngay!"
+                        f"Thoát Shaman sau {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) · Shaman chết / bị KS!"
                     )
                     _tap_point(
                         eff_click,

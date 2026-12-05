@@ -60,7 +60,7 @@ Tool đồng bộ thao tác theo thời gian thực dựa trên khung hình gi�
 
 ### Auto Zobo Shooter
 - **Farm Buff `1×`:** Tự lùi về phòng `1×`, tự nhắm và nhấn giữ vào cụm quái đông nhất (ngừng bắn khi sân trống, né 4 bệ người chơi và tự đóng popup nếu lỡ bật). Có thể chọn **Tự bật** hoặc **Tắt** `Cuồng Nộ` (nếu hết `Cuồng Nộ x0` sẽ tự nghỉ `45s` rồi mới thử lại). **Khuyên dùng `Chạy ngầm (ADB)`** để treo thoải mái không chiếm chuột.
-- **Săn Shaman `200×`:** Tự ra vào Lobby `200×` liên tục; không có Shaman thoát ngay (`0 xu`). Thấy Shaman sẽ bật `Khóa Mục Tiêu` *(kèm `Cuồng Nộ` nếu bật)* → khóa bắn Shaman và thoát ngay khi Shaman chết/bị KS hoặc hết thời gian bắn tối đa (`5s / 7s / 9s`). **Khuyên dùng `Hiển thị (MSS)`** để thoát nhanh `~0.12s` tránh bắn thừa xu.
+- **Săn Shaman `200×`:** Tự ra vào Lobby `200×` liên tục; không có Shaman thoát ngay (`0 xu`). Thấy Shaman sẽ bật `Khóa Mục Tiêu` *(mặc định tắt `Cuồng Nộ` để tránh đốt xu quá nhanh)* → khóa bắn Shaman và thoát ngay khi Shaman chết/bị KS hoặc hết thời gian bắn tối đa (`8s / 12s / 14.5s`). **Khuyên dùng `Hiển thị (MSS)`** để thoát nhanh `~0.12s` tránh bắn thừa xu.
 - **Test `200×` (`0 xu`):** Chỉ ra vào `200×` quét Shaman và ghi log, không bấm buff và không bắn — nên chạy thử 1–2 phút trước khi săn thật.
 
 ---

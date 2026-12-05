@@ -215,7 +215,7 @@ class AutoApp(ctk.CTk):
             "Lv.5 (+8 · 14M Bạc)": 8,
         }
         self.zobo_submode: str = "farm_1x"
-        self.zobo_max_fire_sec: float = float(getattr(config, "ZOBO_DEFAULT_MAX_FIRE_SEC", 7.0))
+        self.zobo_max_fire_sec: float = float(getattr(config, "ZOBO_DEFAULT_MAX_FIRE_SEC", 12.0))
         self.zobo_use_enrage: bool = True
         self._zobo_submode_map: Dict[str, str] = {
             "Farm Buff 1×": "farm_1x",
@@ -223,9 +223,9 @@ class AutoApp(ctk.CTk):
             "Test 200× (0 xu)": "dry_run",
         }
         self._zobo_fire_sec_map: Dict[str, float] = {
-            "5s (Tiết kiệm xu)": 5.0,
-            "7s (Còn 8s Lock On · Mặc định)": 7.0,
-            "9s (Còn 6s Lock On)": 9.0,
+            "8s (~5.5K xu · Tiết kiệm)": 8.0,
+            "12s (Còn 8s · ~8.2K xu · Mặc định)": 12.0,
+            "14.5s (~10K xu · Chỉ Lock On)": 14.5,
         }
         self.selected_hotkey: str = getattr(config, "DEFAULT_HOTKEY", "F8")
         self._hotkey_handle = None
@@ -784,7 +784,7 @@ class AutoApp(ctk.CTk):
             dynamic_resizing=False,
             command=self._on_zobo_fire_changed,
         )
-        self.opt_zobo_fire.set("7s (Còn 8s Lock On · Mặc định)")
+        self.opt_zobo_fire.set("12s (Còn 8s · ~8.2K xu · Mặc định)")
         self.opt_zobo_fire.pack(side="left", fill="x", expand=True)
 
         self.row_zobo_enrage, self.btn_zobo_enrage_on, self.btn_zobo_enrage_off = self._make_segmented_row(
@@ -862,6 +862,13 @@ class AutoApp(ctk.CTk):
         if self.is_running:
             return
         self.zobo_submode = self._zobo_submode_map.get(label, "farm_1x")
+        # Tự chọn mặc định Cuồng Nộ an toàn theo chế độ (1× = Tự bật, 200× = Tắt để tránh đốt xu)
+        if self.zobo_submode == "farm_1x":
+            self.zobo_use_enrage = True
+            self._update_pair_style(self.btn_zobo_enrage_on, self.btn_zobo_enrage_off)
+        elif self.zobo_submode == "hunt_200x":
+            self.zobo_use_enrage = False
+            self._update_pair_style(self.btn_zobo_enrage_off, self.btn_zobo_enrage_on)
         self.log(f"Zobo: Chế độ -> {label}")
         self._refresh_option_rows()
 

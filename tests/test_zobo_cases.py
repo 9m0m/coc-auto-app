@@ -193,6 +193,13 @@ class TestZoboShooterFSM(unittest.TestCase):
         act, _ = zobo.decide_zobo_action(obs_pop, state, now=10.0)
         self.assertEqual(act, "DISMISS_PROFILE_POPUP")
 
+    def test_estimate_zobo_coins_spent_matches_live_measurement(self):
+        """Kiểm tra ước tính xu 200× khớp số đo thực tế (~4,800 xu trong 7s chỉ Lock On)."""
+        est_7s = zobo.estimate_zobo_coins_spent(7.0, use_enrage=False)
+        self.assertAlmostEqual(est_7s, 4800, delta=50)
+        est_14_5s = zobo.estimate_zobo_coins_spent(14.5, use_enrage=False)
+        self.assertAlmostEqual(est_14_5s, 10000, delta=150)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
