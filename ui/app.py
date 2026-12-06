@@ -856,17 +856,33 @@ class AutoApp(ctk.CTk):
 
         self._update_mode_hint()
 
-    def _build_zobo_fire_sec_map(self, mult: int) -> Dict[str, float]:
-        """Tạo nhãn thời gian bắn tối đa kèm ước tính xu chuẩn theo hệ số 200× / 500× / 1000×."""
-        scale = float(mult) / 200.0
+    def _build_zobo_fire_sec_map(self, mult: int, use_enrage: bool = False) -> Dict[str, float]:
+        """Tạo nhãn thời gian bắn tối đa kèm ước tính xu chuẩn theo hệ số 200×/500×/1000× & Cuồng Nộ."""
+        enrage_mult = float(getattr(config, "ZOBO_200X_ENRAGE_SPEED_MULT", 2.5)) if use_enrage else 1.0
+        scale = (float(mult) / 200.0) * enrage_mult
         k8 = 5.5 * scale
         k12 = 8.2 * scale
         k14 = 10.0 * scale
+        suffix14 = "Có Cuồng Nộ" if use_enrage else "Chỉ Lock On"
         return {
             f"8s (~{k8:.1f}K xu · Mặc định)": 8.0,
             f"12s (Còn 8s · ~{k12:.1f}K xu)": 12.0,
-            f"14.5s (~{k14:.1f}K xu · Chỉ Lock On)": 14.5,
+            f"14.5s (~{k14:.1f}K xu · {suffix14})": 14.5,
         }
+
+    def _refresh_zobo_fire_labels(self) -> None:
+        """Cập nhật lại nhãn ước tính xu trên dropdown Bắn tối đa khi đổi phòng hoặc bật/tắt Cuồng Nộ."""
+        if self.zobo_submode not in ("hunt_200x", "hunt_500x", "hunt_1000x"):
+            return
+        mult = 500 if self.zobo_submode == "hunt_500x" else (1000 if self.zobo_submode == "hunt_1000x" else 200)
+        self._zobo_fire_sec_map = self._build_zobo_fire_sec_map(mult, use_enrage=self.zobo_use_enrage)
+        keys = list(self._zobo_fire_sec_map.keys())
+        self.opt_zobo_fire.configure(values=keys)
+        matched_key = next(
+            (k for k, v in self._zobo_fire_sec_map.items() if abs(v - self.zobo_max_fire_sec) < 0.1),
+            keys[0],
+        )
+        self.opt_zobo_fire.set(matched_key)
 
     def _on_zobo_submode_changed(self, label: str) -> None:
         if self.is_running:
@@ -879,12 +895,7 @@ class AutoApp(ctk.CTk):
         elif self.zobo_submode in ("hunt_200x", "hunt_500x", "hunt_1000x"):
             self.zobo_use_enrage = False
             self._update_pair_style(self.btn_zobo_enrage_off, self.btn_zobo_enrage_on)
-            mult = 500 if self.zobo_submode == "hunt_500x" else (1000 if self.zobo_submode == "hunt_1000x" else 200)
-            self._zobo_fire_sec_map = self._build_zobo_fire_sec_map(mult)
-            keys = list(self._zobo_fire_sec_map.keys())
-            self.opt_zobo_fire.configure(values=keys)
-            matched_key = next((k for k, v in self._zobo_fire_sec_map.items() if abs(v - self.zobo_max_fire_sec) < 0.1), keys[0])
-            self.opt_zobo_fire.set(matched_key)
+            self._refresh_zobo_fire_labels()
         self.log(f"Zobo: Chế độ -> {label}")
         self._refresh_option_rows()
 
@@ -907,6 +918,7 @@ class AutoApp(ctk.CTk):
         else:
             self._update_pair_style(self.btn_zobo_enrage_off, self.btn_zobo_enrage_on)
             self.log("Zobo: Cuồng Nộ -> Tắt hẳn")
+        self._refresh_zobo_fire_labels()
         self._update_mode_hint()
 
     def _on_adventure_strategy_changed(self, label: str) -> None:

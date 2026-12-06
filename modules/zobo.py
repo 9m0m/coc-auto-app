@@ -1101,7 +1101,7 @@ def decide_zobo_action(
         score_hint = f" (max={obs.shaman.score:.2f})" if state.submode == "dry_run" else ""
         return "EXIT_ARENA", f"Không thấy Shaman sau {scan_limit:.2f}s{score_hint} -> Thoát ngay (0 xu)"
 
-    return "WAIT", "Đang quét tìm Shaman trong 200× (0 xu)..."
+    return "WAIT", f"Đang quét tìm Shaman trong {target_tier} (0 xu)..."
 
 
 def run_zobo_loop(
@@ -1462,12 +1462,14 @@ def run_zobo_loop(
                     and now >= state.enrage_retry_after
                     and (now - state.last_enrage_time) >= enrage_cd
                 ):
+                    ex_rel = obs.enrage_pos[0] if obs.enrage_pos is not None else float(getattr(config, "ZOBO_ENRAGE_BTN_X", 0.905))
+                    ey_rel = obs.enrage_pos[1] if obs.enrage_pos is not None else float(getattr(config, "ZOBO_ENRAGE_BTN_Y", 0.725))
                     _tap_point(
                         eff_click,
                         adb,
                         vp,
-                        getattr(config, "ZOBO_ENRAGE_BTN_X", 0.905),
-                        getattr(config, "ZOBO_ENRAGE_BTN_Y", 0.725),
+                        ex_rel,
+                        ey_rel,
                         desc="Bật Cuồng Nộ (Farm 1×)",
                         log_cb=log_cb,
                     )
