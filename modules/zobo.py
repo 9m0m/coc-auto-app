@@ -572,13 +572,14 @@ def detect_arena_tier(frame: np.ndarray, screen: str) -> str:
         getattr(config, "HSV_ZOBO_PILL_200X_CYAN_UPPER", [135, 255, 255]),
     )
 
-    cyan_min = float(getattr(config, "ZOBO_PILL_200X_CYAN_MIN_RATIO", 0.14))
-    yellow_min = float(getattr(config, "ZOBO_PILL_1X_YELLOW_MIN_RATIO", 0.22))
+    cyan_min = float(getattr(config, "ZOBO_PILL_200X_CYAN_MIN_RATIO", 0.18))
+    yellow_min = float(getattr(config, "ZOBO_PILL_1X_YELLOW_MIN_RATIO", 0.15))
+    max_yellow_for_200x = float(getattr(config, "ZOBO_PILL_200X_MAX_YELLOW_RATIO", 0.08))
 
     # Kiểm tra nhãn vàng 1× trước vì nền xung quanh header có màu xanh lam
     if yellow_ratio >= yellow_min:
         return "1x"
-    if cyan_ratio >= cyan_min:
+    if cyan_ratio >= cyan_min and yellow_ratio <= max_yellow_for_200x:
         return "200x"
     return "other"
 
@@ -1384,6 +1385,11 @@ def run_zobo_loop(
                     if wait_frame is not None and wait_frame.size > 0:
                         wait_obs = analyze_zobo_frame(wait_frame, templates, scan_shaman=False)
                         if wait_obs.screen == "arena":
+                            # Đợi thêm 0.35s cho nhãn hệ số (1×/200×) ở góc trên hiện hẳn sau hiệu ứng chuyển cảnh
+                            _sleep_check(
+                                float(getattr(config, "ZOBO_ARENA_SETTLE_AFTER_ENTER_SEC", 0.35)),
+                                stop_event,
+                            )
                             break
                     if _sleep_check(0.15, stop_event):
                         break
