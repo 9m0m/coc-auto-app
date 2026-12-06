@@ -702,13 +702,16 @@ def _merge_winrate_boxes(raw_boxes: List[List[int]]) -> List[List[int]]:
         return []
     ordered = sorted(raw_boxes, key=lambda b: b[0])
     full_h_ref = max(b[3] - b[1] for b in ordered)
+    gap_tol = max(2, int(full_h_ref * 0.14))
+    max_merged_w = max(12, int(full_h_ref * 1.18))
     merged: List[List[int]] = [list(ordered[0])]
     for bx1, by1, bx2, by2 in ordered[1:]:
         px1, py1, px2, py2 = merged[-1]
         h_prev = py2 - py1
         h_cur = by2 - by1
         overlap_x = bx1 < px2
-        touch_small = (bx1 <= px2 + 1) and (min(h_prev, h_cur) < full_h_ref * 0.65)
+        cand_w = max(px2, bx2) - min(px1, bx1)
+        touch_small = (bx1 <= px2 + gap_tol) and (min(h_prev, h_cur) < full_h_ref * 0.68) and (cand_w <= max_merged_w)
         if overlap_x or touch_small:
             merged[-1] = [min(px1, bx1), min(py1, by1), max(px2, bx2), max(py2, by2)]
         else:
@@ -749,21 +752,20 @@ def _extract_winrate_from_pill(
 
         merged = _merge_winrate_boxes(raw_boxes)
         max_h = max(b[3] - b[1] for b in merged)
+        max_char_w = max(int(max_h * 1.25), int(sw * 0.24))
         final_boxes = [
             (b[0], b[1], b[2] - b[0], b[3] - b[1])
             for b in merged
-            if (b[3] - b[1]) >= max(5, int(max_h * 0.68)) and (b[2] - b[0]) <= int(sw * 0.20)
+            if (b[3] - b[1]) >= max(5, int(max_h * 0.68)) and (b[2] - b[0]) <= max_char_w
         ]
         if not final_boxes:
             last_diag = "no_final_boxes"
             continue
 
-        # Cho phép bỏ qua tối đa 2 thành phần nhiễu ngoài cùng bên phải (VD: chấm tròn vàng) để tìm '%'
+        # Duyệt ngược từ phải sang trái để tìm ký tự '%' ngoài cùng bên phải
         idx = len(final_boxes) - 1
         found_tail_pct = False
-        for _ in range(3):
-            if idx < 0:
-                break
+        while idx >= 0:
             bx, by, bw_c, bh_c = final_boxes[idx]
             ch, sc = _classify_glyph(pgray[by:by + bh_c, bx:bx + bw_c], allowed_chars=all_allowed)
             if ch == "%" and sc >= pct_thresh:
@@ -1444,35 +1446,30 @@ def scan_backpack_with_scroll(
     Mở Ba lô, đọc toàn bộ cổ vật (hỗ trợ popup tự giãn 1..9 hàng và cuộn nếu cần), rồi đóng Ba lô.
     Trả về None nếu không mở/đọc được Ba lô để kích hoạt Fail-safe.
     """
-    # Nếu Ba lô đã mở sẵn từ trước thì đọc trực tiếp, tránh chạm nhầm thành đóng ngay bước đầu
-    slots, is_top_clipped = _parse_backpack_frame_with_meta(vp_img, multiplier=multiplier)
-    if slots:
-        bag_img = vp_img
-    else:
+    _tap_backpack_button(
+        adb, vp, vp_img, log_cb=log_cb, desc=desc, fallback_y_rel=fallback_y_rel
+    )
+    if _sleep(float(getattr(config, "PHIEULUU_DELAY_AFTER_BAG_OPEN", 0.75)), stop_event):
+        return None
+
+    bag_img = _grab_vp_frame(sct, vp)
+    if bag_img is None or bag_img.size == 0:
+        return None
+
+    slots, is_top_clipped = _parse_backpack_frame_with_meta(bag_img, multiplier=multiplier)
+    if not slots:
+        # Thử chạm mở lại 1 lần phòng trường hợp chạm đầu bị trễ
         _tap_backpack_button(
-            adb, vp, vp_img, log_cb=log_cb, desc=desc, fallback_y_rel=fallback_y_rel
+            adb, vp, vp_img, log_cb=None, desc="", fallback_y_rel=fallback_y_rel
         )
         if _sleep(float(getattr(config, "PHIEULUU_DELAY_AFTER_BAG_OPEN", 0.75)), stop_event):
             return None
-
         bag_img = _grab_vp_frame(sct, vp)
         if bag_img is None or bag_img.size == 0:
             return None
-
         slots, is_top_clipped = _parse_backpack_frame_with_meta(bag_img, multiplier=multiplier)
         if not slots:
-            # Thử chạm mở lại 1 lần phòng trường hợp chạm đầu bị trễ
-            _tap_backpack_button(
-                adb, vp, vp_img, log_cb=None, desc="", fallback_y_rel=fallback_y_rel
-            )
-            if _sleep(float(getattr(config, "PHIEULUU_DELAY_AFTER_BAG_OPEN", 0.75)), stop_event):
-                return None
-            bag_img = _grab_vp_frame(sct, vp)
-            if bag_img is None or bag_img.size == 0:
-                return None
-            slots, is_top_clipped = _parse_backpack_frame_with_meta(bag_img, multiplier=multiplier)
-            if not slots:
-                return None
+            return None
 
     collected: List[BackpackSlot] = list(slots)
     prev_sigs, _ = _group_slots_by_row(slots)
@@ -1740,16 +1737,6 @@ def run_adventure_loop(
             if parsed_mult is not None:
                 run_state.multiplier = parsed_mult
 
-            # Nếu người chơi (hoặc thao tác trước đó) đang mở Ba lô ở màn đi hầm -> đồng bộ cache & đóng Ba lô trước
-            closed_summary = _try_close_open_backpack(adb, vp, vp_img, run_state, stop_event, log_cb=None)
-            if closed_summary is not None:
-                same_state_count = 0
-                log_cb(
-                    f"[Ba lô đang mở ở Chặng {run_state.stage}] Đã đọc {closed_summary.item_count} món "
-                    f"({closed_summary.total_silver:,.0f} bạc) và đóng Ba lô để đi tiếp..."
-                )
-                continue
-
             max_retries = getattr(config, "PHIEULUU_SAME_STATE_MAX_RETRIES", 6)
             if same_state_count > max_retries:
                 log_cb(f"[Cảnh báo] Bấm 'Tiến Lên' {same_state_count} lần liên tiếp mà chưa đổi cảnh.")
@@ -1760,38 +1747,6 @@ def run_adventure_loop(
                 same_state_count = 0
                 _sleep(1.0, stop_event)
                 continue
-
-            sync_min_items = int(getattr(config, "PHIEULUU_BAG_DUNGEON_SYNC_MIN_ITEMS", 12))
-            need_bag_check = active_strategy != "always_fight" and not (
-                run_state.active_buff in ("golden_touch", "rule_of_threes")
-                and getattr(config, "PHIEULUU_BUFF_ALWAYS_FIGHT", True)
-            )
-            should_sync_dungeon_bag = need_bag_check and (
-                (run_state.bag_dirty and run_state.last_known_item_count >= sync_min_items)
-                or (run_state.cached_backpack_slots is None and run_state.stage >= sync_min_items)
-            )
-            if should_sync_dungeon_bag:
-                dungeon_bag = scan_backpack_with_scroll(
-                    adb,
-                    sct,
-                    vp,
-                    vp_img,
-                    run_state.multiplier,
-                    stop_event,
-                    log_cb=None,
-                    allow_scroll=False,
-                    fallback_y_rel=float(getattr(config, "PHIEULUU_BAG_DUNGEON_BTN_REL_Y", 0.867)),
-                    desc="Đồng bộ Ba lô (IN_DUNGEON)",
-                )
-                if dungeon_bag is not None:
-                    run_state.cached_backpack_slots = list(dungeon_bag.slots)
-                    run_state.last_known_item_count = dungeon_bag.item_count
-                    run_state.bag_dirty = False
-                    log_cb(
-                        f"[Đồng bộ Ba lô Chặng {run_state.stage}] "
-                        f"{dungeon_bag.item_count} món ({dungeon_bag.total_silver:,.0f} bạc, "
-                        f"S: {'Có' if dungeon_bag.has_s_grade else 'Không'})"
-                    )
 
             cx = gw_l + (center_pt[0] if center_pt is not None else int(gw_w * config.PHIEULUU_ADVANCE_REL_X))
             cy = gw_t + (center_pt[1] if center_pt is not None else int(gw_h * config.PHIEULUU_ADVANCE_REL_Y))
@@ -1961,18 +1916,11 @@ def run_adventure_loop(
 
             unknown_duration = now - last_known_state_time
             if unknown_duration >= getattr(config, "PHIEULUU_WATCHDOG_UNKNOWN_TIMEOUT", 3.5):
-                closed_summary = _try_close_open_backpack(adb, vp, vp_img, run_state, stop_event, log_cb=None)
-                if closed_summary is not None:
-                    log_cb(
-                        f"[Chống kẹt] Phát hiện Ba lô đang mở ({closed_summary.item_count} món) -> Đóng Ba lô..."
-                    )
-                    last_known_state_time = now
-                else:
-                    log_cb(f"[Chống treo] Đợi hoạt ảnh quá {unknown_duration:.1f}s -> Chạm an toàn...")
-                    cx = int(gw_l + gw_w * config.PHIEULUU_DISMISS_REL_X)
-                    cy = int(gw_t + gw_h * config.PHIEULUU_DISMISS_REL_Y)
-                    _adb_tap(adb, vp, cx, cy, "Chạm an toàn", log_cb)
-                    last_known_state_time = now - 1.5
+                log_cb(f"[Chống treo] Đợi hoạt ảnh quá {unknown_duration:.1f}s -> Chạm an toàn...")
+                cx = int(gw_l + gw_w * config.PHIEULUU_DISMISS_REL_X)
+                cy = int(gw_t + gw_h * config.PHIEULUU_DISMISS_REL_Y)
+                _adb_tap(adb, vp, cx, cy, "Chạm an toàn", log_cb)
+                last_known_state_time = now - 1.5
 
         _sleep(0.35, stop_event)
 

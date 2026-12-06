@@ -4,10 +4,11 @@ Hỗ trợ ánh xạ tọa độ màn hình Windows sang tọa độ nội bộ 
 """
 
 import os
+import re
 import sys
 import ctypes
 from ctypes import wintypes
-from typing import Optional, Tuple, List
+from typing import Optional, Tuple, List, Dict, Any
 import pygetwindow as gw
 
 import config
@@ -37,7 +38,8 @@ EXCLUDED_PROCESSES = {
     "discord.exe", "chrome.exe", "msedge.exe", "browser.exe", "coccoc.exe",
     "firefox.exe", "brave.exe", "opera.exe", "spotify.exe", "telegram.exe",
     "viber.exe", "devenv.exe", "code.exe", "explorer.exe", "taskmgr.exe",
-    "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "steam.exe"
+    "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "steam.exe",
+    "coc_automaster.exe",
 }
 
 
@@ -86,18 +88,32 @@ def get_process_name_by_hwnd(hwnd: int) -> str:
         return ""
 
 
-def find_emulator_window() -> Optional[gw.Window]:
+def get_window_title_by_hwnd(hwnd: int) -> str:
+    """Lấy tiêu đề cửa sổ hiện tại theo HWND."""
+    try:
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        return (buf.value or "").strip()
+    except Exception:
+        return ""
+
+
+def find_all_emulator_windows(include_minimized: bool = True) -> List[Dict[str, Any]]:
     """
-    Tìm kiếm cửa sổ của các trình giả lập Android phổ biến đang mở.
-    Ưu tiên 1: Cửa sổ giả lập đang được người dùng click/focus (Foreground Window).
-    Ưu tiên 2: Cửa sổ có diện tích hiển thị lớn nhất trên màn hình.
+    Tìm toàn bộ các cửa sổ trình giả lập Android đang mở trên Windows.
+    Trả về danh sách dict gồm: hwnd, title, proc_name, is_minimized, is_foreground, area, window.
+    Ưu tiên cửa sổ đang hiển thị, đang focus (foreground) và diện tích lớn nhất.
     """
-    candidates = []
+    candidates: List[Dict[str, Any]] = []
     fore_hwnd = user32.GetForegroundWindow()
     try:
         for w in gw.getAllWindows():
             hwnd = w._hWnd
-            if user32.IsIconic(hwnd):
+            is_min = bool(user32.IsIconic(hwnd))
+            if is_min and not include_minimized:
                 continue
 
             rect = wintypes.RECT()
@@ -107,17 +123,19 @@ def find_emulator_window() -> Optional[gw.Window]:
             width = rect.right - rect.left
             height = rect.bottom - rect.top
 
-            if left < -10000 or top < -10000:
-                continue
-
-            if (width < 250 or height < 350) and (height < 250 or width < 350):
-                continue
+            if not is_min:
+                if left < -10000 or top < -10000:
+                    continue
+                if (width < 250 or height < 350) and (height < 250 or width < 350):
+                    continue
 
             title = (w.title or "").strip()
+            if not title:
+                continue
             title_lower = title.lower()
 
-            # LOAI BO CHINH CUA SO CUA APP DE KHONG TU NHAN DIEN MINH
-            if "coc auto master" in title_lower or "auto master" in title_lower:
+            # Loại bỏ chính các cửa sổ của app Auto (kể cả khi mở 2 instance cùng lúc)
+            if any(k in title_lower for k in ["coc auto master", "coc automaster", "auto master", "automaster"]):
                 continue
 
             pid = wintypes.DWORD()
@@ -137,17 +155,116 @@ def find_emulator_window() -> Optional[gw.Window]:
             proc_matched = any(k in proc_name for k in EMULATOR_PROCESS_KEYWORDS)
 
             if proc_matched or title_matched:
-                area = width * height
-                is_foreground = 1 if (hwnd == fore_hwnd) else 0
-                candidates.append((is_foreground, area, w, proc_name, title))
+                area = max(0, width * height) if not is_min else 0
+                is_foreground = 1 if (hwnd == fore_hwnd and not is_min) else 0
+                candidates.append({
+                    "hwnd": int(hwnd),
+                    "title": title,
+                    "proc_name": proc_name,
+                    "is_minimized": is_min,
+                    "is_foreground": is_foreground,
+                    "area": area,
+                    "window": w,
+                })
     except Exception:
         pass
 
-    if not candidates:
+    candidates.sort(key=lambda c: (0 if c["is_minimized"] else 1, c["is_foreground"], c["area"]), reverse=True)
+    return candidates
+
+
+def find_emulator_window() -> Optional[gw.Window]:
+    """
+    Tìm kiếm cửa sổ của các trình giả lập Android phổ biến đang mở.
+    Ưu tiên 1: Cửa sổ giả lập đang được người dùng click/focus (Foreground Window).
+    Ưu tiên 2: Cửa sổ có diện tích hiển thị lớn nhất trên màn hình.
+    """
+    windows = find_all_emulator_windows(include_minimized=False)
+    if not windows:
+        return None
+    return windows[0]["window"]
+
+
+def get_viewport_by_hwnd(hwnd: int, fallback_title: str = "") -> Optional[Tuple[int, int, int, int]]:
+    """
+    Lấy vùng viewport game theo đúng HWND đã chọn.
+    Trả về None nếu cửa sổ không còn tồn tại hoặc đang bị thu nhỏ (minimize).
+    """
+    if not hwnd:
+        return None
+    try:
+        if not user32.IsWindow(hwnd) or user32.IsIconic(hwnd):
+            return None
+        title = get_window_title_by_hwnd(hwnd) or fallback_title
+        return get_game_viewport(hwnd, title)
+    except Exception:
         return None
 
-    candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
-    return candidates[0][2]
+
+def _extract_instance_index(title: str) -> int:
+    """Trích xuất chỉ số instance (0, 1, 2...) từ tiêu đề cửa sổ giả lập kiểu LDPlayer-1, MuMu (2)..."""
+    m = re.search(r"[-_(#\s](\d+)\)?\s*$", title.strip())
+    if m:
+        return max(0, int(m.group(1)))
+    return 0
+
+
+def match_window_to_adb_serial(
+    win_info: Dict[str, Any],
+    adb_devices: List[Dict[str, str]],
+) -> Optional[str]:
+    """
+    Ghép cặp thông minh giữa cửa sổ giả lập đang chọn và danh sách thiết bị ADB đang online.
+    """
+    if not win_info or not adb_devices:
+        return None
+
+    title = str(win_info.get("title", "")).strip()
+    title_lower = title.lower()
+    proc_name = str(win_info.get("proc_name", "")).lower()
+    available_serials = {d["serial"] for d in adb_devices}
+
+    # 1. BlueStacks 5: Khớp trực tiếp display_name trong bluestacks.conf với tiêu đề cửa sổ
+    if any(k in proc_name or k in title_lower for k in ["bluestacks", "hd-player", "app player"]):
+        bs_devs = [d for d in adb_devices if "bluestacks" in d.get("name", "").lower()]
+        for d in bs_devs:
+            disp = d.get("display_name", "").strip().lower()
+            if disp and disp == title_lower:
+                return d["serial"]
+        for d in bs_devs:
+            disp = d.get("display_name", "").strip().lower()
+            if disp and (disp in title_lower or title_lower in disp):
+                return d["serial"]
+        if len(bs_devs) == 1:
+            return bs_devs[0]["serial"]
+
+    # 2. LDPlayer: LDPlayer (idx 0) -> emulator-5554 / 5555, LDPlayer-1 (idx 1) -> emulator-5556 / 5557...
+    if any(k in proc_name or k in title_lower for k in ["ldplayer", "dnplayer", "ldbox"]):
+        idx = _extract_instance_index(title)
+        for cand_serial in (f"emulator-{5554 + idx * 2}", f"127.0.0.1:{5555 + idx * 2}"):
+            if cand_serial in available_serials:
+                return cand_serial
+        ld_devs = [d for d in adb_devices if "ld" in d.get("name", "").lower() or "emulator-" in d["serial"]]
+        if len(ld_devs) == 1:
+            return ld_devs[0]["serial"]
+
+    # 3. MuMu Player 12 / 6
+    if any(k in proc_name or k in title_lower for k in ["mumu", "nemu"]):
+        # Tránh nhầm số "12" trong "MuMu Player 12" là index
+        cleaned_title = re.sub(r"mumu\s*(?:player|nx)?\s*12", "mumu", title_lower)
+        idx = _extract_instance_index(cleaned_title)
+        for cand_serial in (f"127.0.0.1:{16384 + idx * 32}", "127.0.0.1:7555"):
+            if cand_serial in available_serials:
+                return cand_serial
+        mm_devs = [d for d in adb_devices if "mumu" in d.get("name", "").lower()]
+        if len(mm_devs) == 1:
+            return mm_devs[0]["serial"]
+
+    # 4. Nếu chỉ có đúng 1 thiết bị ADB đang kết nối thì chọn luôn
+    if len(adb_devices) == 1:
+        return adb_devices[0]["serial"]
+
+    return None
 
 
 def get_window_rect(hwnd: int) -> Tuple[int, int, int, int]:

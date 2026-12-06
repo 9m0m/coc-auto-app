@@ -7,13 +7,17 @@ import os
 import sys
 import re
 import time
+import socket
 import struct
 import subprocess
 import winreg
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional, List, Dict, Tuple
 
 import cv2
 import numpy as np
+
+import config
 
 
 def get_base_dir() -> str:
@@ -178,6 +182,8 @@ class ADBManager:
                 name = instance_names.get(inst_id, inst_id)
                 found.append({
                     "name": f"BlueStacks - {name}",
+                    "display_name": name,
+                    "instance_id": inst_id,
                     "port": port,
                     "host": "127.0.0.1",
                     "serial": f"127.0.0.1:{port}",
@@ -195,21 +201,27 @@ class ADBManager:
         bs_list = self.scan_bluestacks_ports()
         candidates.extend(bs_list)
 
-        # 2. Cổng mặc định của LDPlayer, MuMu, Nox, MEmu
-        common_ports = [
-            ("LDPlayer", "5555"),
-            ("LDPlayer 2", "5557"),
-            ("LDPlayer 3", "5559"),
-            ("MuMu Player", "7555"),
-            ("MuMu Player 12", "16384"),
-            ("NoxPlayer", "62001"),
-            ("MEmu", "21503"),
-        ]
+        # 2. Cổng mặc định & đa luồng của LDPlayer, MuMu, Nox, MEmu
+        common_ports = getattr(
+            config,
+            "ADB_COMMON_PORTS",
+            [
+                ("LDPlayer", "5555"),
+                ("LDPlayer 2", "5557"),
+                ("LDPlayer 3", "5559"),
+                ("MuMu Player", "7555"),
+                ("MuMu Player 12", "16384"),
+                ("NoxPlayer", "62001"),
+                ("MEmu", "21503"),
+            ],
+        )
         for name, port in common_ports:
             serial = f"127.0.0.1:{port}"
             if not any(c["serial"] == serial for c in candidates):
                 candidates.append({
                     "name": name,
+                    "display_name": "",
+                    "instance_id": "",
                     "port": port,
                     "host": "127.0.0.1",
                     "serial": serial,
@@ -230,6 +242,95 @@ class ADBManager:
                 devices.append(parts[0])
         return devices
 
+    @staticmethod
+    def _is_port_open(host: str, port: int, timeout: Optional[float] = None) -> bool:
+        """Kiểm tra nhanh cổng TCP có đang mở để tránh chờ adb connect timeout."""
+        ping_timeout = timeout if timeout is not None else float(getattr(config, "ADB_SOCKET_PING_TIMEOUT", 0.08))
+        try:
+            with socket.create_connection((host, int(port)), timeout=ping_timeout):
+                return True
+        except Exception:
+            return False
+
+    def _describe_serial(self, serial: str, candidate_map: Dict[str, Dict[str, str]]) -> Dict[str, str]:
+        """Tạo thông tin hiển thị thân thiện cho một ADB serial đã kết nối."""
+        if serial in candidate_map:
+            cand = candidate_map[serial]
+            name = cand["name"]
+            return {
+                "serial": serial,
+                "name": name,
+                "display_name": cand.get("display_name", ""),
+                "instance_id": cand.get("instance_id", ""),
+                "label": f"{name} ({serial})",
+            }
+
+        m_emu = re.match(r"^emulator-(\d+)$", serial)
+        if m_emu:
+            port_num = int(m_emu.group(1))
+            idx = max(0, (port_num - 5554) // 2)
+            name = "LDPlayer" if idx == 0 else f"LDPlayer-{idx}"
+            return {
+                "serial": serial,
+                "name": name,
+                "display_name": name,
+                "instance_id": str(idx),
+                "label": f"{name} ({serial})",
+            }
+
+        return {
+            "serial": serial,
+            "name": "Android ADB",
+            "display_name": "",
+            "instance_id": "",
+            "label": serial,
+        }
+
+    def scan_all_devices(self) -> List[Dict[str, str]]:
+        """
+        Quét song song toàn bộ cổng giả lập đang mở, kết nối ADB tới chúng
+        và trả về danh sách tất cả các thiết bị đang online kèm tên gợi nhớ.
+        """
+        candidates = self.get_candidate_ports()
+        candidate_map = {c["serial"]: c for c in candidates}
+        connected = set(self.get_connected_devices())
+
+        to_probe = [c for c in candidates if c["serial"] not in connected]
+        if to_probe:
+            with ThreadPoolExecutor(max_workers=min(8, len(to_probe))) as pool:
+                open_flags = list(
+                    pool.map(lambda c: self._is_port_open(c["host"], int(c["port"])), to_probe)
+                )
+            connect_timeout = float(getattr(config, "ADB_CONNECT_TIMEOUT", 2.0))
+            for cand, is_open in zip(to_probe, open_flags):
+                if is_open:
+                    self.run_cmd(["connect", cand["serial"]], timeout=connect_timeout)
+
+        all_ready = self.get_connected_devices()
+        return [self._describe_serial(s, candidate_map) for s in all_ready]
+
+    def connect_device(self, serial: str) -> bool:
+        """Kết nối và chọn đích danh một ADB serial làm thiết bị hoạt động."""
+        if not serial:
+            self.last_error = "Serial thiết bị trống"
+            return False
+
+        ready = self.get_connected_devices()
+        if serial not in ready and ":" in serial:
+            connect_timeout = float(getattr(config, "ADB_CONNECT_TIMEOUT", 2.0))
+            self.run_cmd(["connect", serial], timeout=connect_timeout)
+            ready = self.get_connected_devices()
+
+        if serial not in ready:
+            self.last_error = f"Không tìm thấy thiết bị {serial}"
+            return False
+
+        self.active_serial = serial
+        self.screen_size = None
+        self.refresh_screen_size()
+        self.last_error = ""
+        return True
+
     def auto_connect(self, emulator_hint: Optional[str] = None) -> Optional[str]:
         """
         Tự động quét và kết nối tới giả lập đang mở.
@@ -246,15 +347,6 @@ class ADBManager:
             self.active_serial = ready[0]
             self.refresh_screen_size()
             return self.active_serial
-
-        import socket
-
-        def _is_port_open(host: str, port: int, timeout: float = 0.08) -> bool:
-            try:
-                with socket.create_connection((host, int(port)), timeout=timeout):
-                    return True
-            except Exception:
-                return False
 
         # Thử kết nối lần lượt các candidate ports
         candidates = self.get_candidate_ports()
@@ -273,13 +365,14 @@ class ADBManager:
             elif any(k in hl for k in ["blue", "bst"]):
                 candidates.sort(key=lambda c: 0 if "blue" in c["name"].lower() else 1)
 
+        connect_timeout = float(getattr(config, "ADB_CONNECT_TIMEOUT", 2.0))
         for cand in candidates:
             # Bỏ qua ngay các cổng không có dịch vụ nào lắng nghe (tránh bị delay 2.0s mỗi cổng đóng)
-            if not _is_port_open(cand["host"], int(cand["port"])):
+            if not self._is_port_open(cand["host"], int(cand["port"])):
                 continue
 
             serial = cand["serial"]
-            self.run_cmd(["connect", serial], timeout=2.0)
+            self.run_cmd(["connect", serial], timeout=connect_timeout)
             if serial in self.get_connected_devices():
                 self.active_serial = serial
                 self.refresh_screen_size()

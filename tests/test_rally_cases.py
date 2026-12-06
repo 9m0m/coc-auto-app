@@ -8,11 +8,11 @@ Tests:
 5. Type B Single Rally - Nút vàng (Bảng tấn công ô đất thường -> Bấm Back tím -> Cooldown 30s).
 6. Type B "Ảo Ảnh" / Bảng xếp hạng không có nút hành động -> Bấm Back tím -> Cooldown 30s.
 7. Type D Popup (Ô đất / Cồn cát / Mỏ tài nguyên có thanh máu & nút [X] ở đáy giữa -> Bấm nút [X] -> Cooldown 30s).
-8. Miss-click Self-Escape (Bấm mở avatar nhưng không hiện popup -> Tap vùng trống 50%, 20% -> Bấm kính lúp -> Cooldown 20s).
-9. Peak-Finding NMS (Nhiều điểm match lân cận -> Gom nhóm bán kính 35px, lấy điểm score cao nhất).
+8. Gold Rush Mapview Safety & Unified Chat Migration (Không bấm nhầm [X] trên Mê Cung Cát, tự mở Chat tại (0.927, 0.770) & join Rally).
+9. Blue Faction Chat Card & Late No-Popup Y-Cooldown (Nhận diện thẻ Rally phe Xanh Lam & khóa Y kể cả khi nhảy ra Mapview không mở popup).
 10. Claim Reward & Failsafe (Nhận diện nút xanh lá -> Tap nhận quà; Failsafe ngắt nhận quà khi bấm liên tiếp 2 lần).
 11. Pillarbox Detection (Viền đen 2 bên màn hình mobile -> Tính đúng left_bound và real_w).
-12. Ensure Map Overview (Icon kính lúp dấu trừ -> Kích hoạt toàn cảnh).
+12. Tiny/Empty Crop & Zero Viewport Safety (Đảm bảo không crash OpenCV khi giả lập bị thu nhỏ hoặc khung hình 0px).
 13. User 6 Screens Verification (Xác minh 100% chính xác trên 6 ảnh thực tế: Viewmap KHÔNG bấm X, các popup đóng đúng nút).
 """
 
@@ -305,65 +305,102 @@ class TestRallyCases(unittest.TestCase):
         self.assertTrue(rally._is_tile_in_dict((777, 888), rally._full_tiles_cooldown))
 
     # -------------------------------------------------------------
-    # CASE 8: Miss-Click Self-Escape (Bấm ô không mở popup)
+    # CASE 8: Gold Rush Mapview Safety & Unified Chat Flow Migration
     # -------------------------------------------------------------
-    def test_case_08_miss_click_self_escape_and_overview(self):
-        """Khi bấm vào avatar mà không có popup nào mở: Tự bấm vùng trống (50%, 20%) & gọi kính lúp & cooldown 20s."""
-        timer_tpl = assets.get_rally_timer_template()
-        th, tw = timer_tpl.shape[:2]
+    def test_case_08_goldrush_mapview_real_screen_no_x_and_chat_flow(self):
+        """Gold Rush (Mê Cung Cát): Không bấm nhầm [X] đáy Mapview, tự mở Chat (0.927, 0.770) & join Rally với rally_mode='map'."""
+        p_goldrush = r"C:\Users\ADMIN\.gemini\antigravity\brain\20618dd8-dafa-4e6e-b76a-e7e93a859bf7\.user_uploaded\media_1796261929155_612fd56d.jpg"
+        if os.path.exists(p_goldrush):
+            raw_g = cv2.imread(p_goldrush)
+            hg, wg = raw_g.shape[:2]
+            scg = max(wg / 443.0, hg / 761.0)
+            vp_raw = raw_g[int(32 * scg):hg, 0:wg - int(50 * scg)]
+            ox_g, rw_g = rally._detect_pillarbox(vp_raw)
+            map_frame = vp_raw[:, ox_g:ox_g + rw_g]
+        else:
+            map_frame = self._create_blank_frame(bg_bgr=(50, 150, 200))
+            map_frame[int(self.gw_h * 0.935):int(self.gw_h * 0.97), int(self.gw_w * 0.47):int(self.gw_w * 0.53)] = (245, 245, 245)
 
-        map_frame = self._create_blank_frame(bg_bgr=(50, 50, 50))
-        target_y = int(self.gw_h * 0.35)
-        target_x = int(self.gw_w * 0.45)
-        map_frame[target_y:target_y+th, target_x:target_x+tw] = timer_tpl
-
-        blank_popup = self._create_blank_frame(bg_bgr=(100, 100, 100))
-
-        call_count = [0]
-        def mock_grab_for_scan(sct, mon):
-            call_count[0] += 1
-            if call_count[0] == 1:
-                return make_mock_grab(map_frame)(sct, mon)
-            return make_mock_grab(blank_popup)(sct, mon)
-
-        with patch("modules.rally.safe_grab", side_effect=mock_grab_for_scan):
-            with patch("modules.rally.ensure_map_overview") as mock_ensure_overview:
-                result = rally.scan_and_join_map_rallies(
-                    None, self.vp, self.mock_adb, self.stop_event
-                )
-
-        self.assertEqual(result, "CLICKED")
-        self.assertGreaterEqual(len(self.mock_adb.taps), 2)
-
-        tap_avatar = self.mock_adb.taps[0]
-        self.assertTrue(tap_avatar[1] < target_y + th // 2)
-
-        tap_escape = self.mock_adb.taps[1]
-        self.assertAlmostEqual(tap_escape[0] / self.gw_w, 0.50, delta=0.05)
-        self.assertAlmostEqual(tap_escape[1] / self.gw_h, 0.20, delta=0.05)
-
-        mock_ensure_overview.assert_called_once()
-
-    # -------------------------------------------------------------
-    # CASE 9: Peak-Finding NMS (Chống trùng lặp điểm match)
-    # -------------------------------------------------------------
-    def test_case_09_peak_finding_nms(self):
-        """Khi có nhiều điểm match lân cận trong bán kính 35px, NMS chỉ giữ lại 1 điểm có score cao nhất."""
-        timer_tpl = assets.get_rally_timer_template()
-        th, tw = timer_tpl.shape[:2]
-
-        map_frame = self._create_blank_frame(bg_bgr=(40, 40, 40))
-        map_frame[400:400+th, 300:300+tw] = timer_tpl
-        map_frame[415:415+th, 315:315+tw] = cv2.addWeighted(timer_tpl, 0.5, np.zeros_like(timer_tpl), 0.5, 0)
-
+        mh, mw = map_frame.shape[:2]
+        self.mock_adb.clear()
+        self.mock_adb.screen_size = (mw, mh)
+        self.assertFalse(rally._is_chat_open(map_frame))
         with patch("modules.rally.safe_grab", side_effect=make_mock_grab(map_frame)):
-            with patch("modules.rally._handle_rally_detail_popup", return_value=(True, True)):
-                result = rally.scan_and_join_map_rallies(
-                    None, self.vp, self.mock_adb, self.stop_event
-                )
+            is_pop, is_join = rally._handle_rally_detail_popup(
+                None, (0, 0, mw, mh), self.mock_adb, self.stop_event, allow_type_d_close_x=False
+            )
+        self.assertFalse(is_pop)
+        self.assertFalse(is_join)
+        self.assertEqual(len(self.mock_adb.taps), 0, "Mapview Mê Cung Cát tuyệt đối không được bấm nút [X] ở đáy!")
 
-        self.assertEqual(result, "JOINED")
-        self.assertEqual(len(self.mock_adb.taps), 1)
+        # Kiểm tra run_rally_loop(rally_mode='map') đi qua luồng Chat: mở Chat -> Join trong Chat -> Join Popup -> Back
+        chat_with_rally = self._create_chat_frame(include_green_btn=True, lien_minh_active=True)
+        popup_frame = self._create_blank_frame()
+        self._draw_popup_card(popup_frame)
+        self._draw_purple_back_btn(popup_frame)
+        popup_frame[int(self.gw_h * 0.90):int(self.gw_h * 0.96), int(self.gw_w * 0.60):int(self.gw_w * 0.85)] = (30, 200, 30)
+
+        self.mock_adb.clear()
+        self.mock_adb.screen_size = (self.gw_w, self.gw_h)
+        map_resized = cv2.resize(map_frame, (self.gw_w, self.gw_h))
+
+        def mock_grab_goldrush_loop(sct, mon):
+            taps_n = len(self.mock_adb.taps)
+            if taps_n == 0:
+                return make_mock_grab(map_resized)(sct, mon)
+            if taps_n == 1:
+                return make_mock_grab(chat_with_rally)(sct, mon)
+            if taps_n >= 4:
+                self.stop_event.set()
+            return make_mock_grab(popup_frame)(sct, mon)
+
+        logs = []
+        with patch("modules.rally.create_capture_session", return_value=object()):
+            with patch("modules.rally.safe_grab", side_effect=mock_grab_goldrush_loop):
+                rally.run_rally_loop(
+                    self.mock_adb,
+                    lambda: self.vp,
+                    self.stop_event,
+                    logs.append,
+                    rally_mode="map",
+                    capture_mode="mss",
+                )
+        self.assertGreaterEqual(len(self.mock_adb.taps), 4)
+        self.assertAlmostEqual(self.mock_adb.taps[0][0] / self.gw_w, config.RALLY_CHAT_ICON_X, delta=0.03)
+        self.assertAlmostEqual(self.mock_adb.taps[0][1] / self.gw_h, config.RALLY_CHAT_ICON_Y, delta=0.03)
+        self.assertTrue(any("Quét Chat Liên Minh" in m for m in logs))
+
+    # -------------------------------------------------------------
+    # CASE 9: Blue Faction Chat Card & Late No-Popup Y-Cooldown
+    # -------------------------------------------------------------
+    def test_case_09_chat_blue_faction_card_and_late_nopopup_cooldown(self):
+        """(1) Thẻ Rally phe Xanh Lam trong Chat vẫn phải bắt được; (2) Nếu nhảy ra Mapview không mở popup vẫn phải khóa Y 8s."""
+        chat_blue_card = self._create_chat_frame(include_green_btn=False, lien_minh_active=True)
+        # Vẽ vùng biểu tượng ô đất phe Xanh Lam (BGR: 230, 160, 40 -> HSV Hue ~ 102) phía trên nút Tham gia
+        chat_blue_card[int(self.gw_h * 0.61):int(self.gw_h * 0.68), int(self.gw_w * 0.30):int(self.gw_w * 0.50)] = (230, 160, 40)
+        chat_blue_card[int(self.gw_h * 0.69):int(self.gw_h * 0.735), int(self.gw_w * 0.34):int(self.gw_w * 0.84)] = (35, 200, 50)
+
+        btns_blue = rally._find_chat_join_buttons(chat_blue_card)
+        self.assertEqual(len(btns_blue), 1, "Thẻ Rally phe Xanh Lam trong Gold Rush phải bắt được nút Tham gia")
+
+        # Mô phỏng bấm nút trong Chat -> game chuyển ra Mapview nhưng không bật popup nào (is_pop=False, is_pop_late=False)
+        map_empty = self._create_blank_frame(bg_bgr=(50, 150, 200))
+        def mock_grab_jump_map(sct, mon):
+            if len(self.mock_adb.taps) == 0:
+                return make_mock_grab(chat_blue_card)(sct, mon)
+            return make_mock_grab(map_empty)(sct, mon)
+
+        self.mock_adb.clear()
+        with patch("modules.rally.safe_grab", side_effect=mock_grab_jump_map):
+            res1 = rally.scan_and_join_chat_rallies(None, self.vp, self.mock_adb, self.stop_event, allow_scroll=False)
+        self.assertEqual(res1, "NO_POPUP")
+
+        # Quay lại Chat thấy nút đó vẫn còn ở đúng Y -> phải bị khóa cooldown Y 8s, không bấm lặp ngay!
+        self.mock_adb.clear()
+        with patch("modules.rally.safe_grab", side_effect=make_mock_grab(chat_blue_card)):
+            res2 = rally.scan_and_join_chat_rallies(None, self.vp, self.mock_adb, self.stop_event, allow_scroll=False)
+        self.assertEqual(res2, "NONE")
+        self.assertEqual(len(self.mock_adb.taps), 0, "Nút lỗi khi nhảy ra Mapview không mở popup phải bị khóa Y 8s!")
 
     # -------------------------------------------------------------
     # CASE 10: Claim Reward & Anti-loop Failsafe
@@ -403,26 +440,31 @@ class TestRallyCases(unittest.TestCase):
         self.assertAlmostEqual(real_w, 700, delta=4)
 
     # -------------------------------------------------------------
-    # CASE 12: Ensure Map Overview (Kính lúp dấu trừ)
+    # CASE 12: Tiny / Empty Crop & Zero Viewport Safety
     # -------------------------------------------------------------
-    def test_case_12_ensure_map_overview(self):
-        """Khôi phục toàn cảnh bản đồ bằng template icon kính lúp."""
-        zoom_tpl = assets.get_zoom_btn_template()
-        if zoom_tpl is not None:
-            zh, zw = zoom_tpl.shape[:2]
-            frame = self._create_blank_frame()
-            zy = int(self.gw_h * 0.75)
-            zx = int(self.gw_w * 0.08)
-            frame[zy:zy+zh, zx:zx+zw] = zoom_tpl
+    def test_case_12_tiny_or_zero_viewport_safety(self):
+        """Đảm bảo không crash OpenCV hay gãy loop khi cửa sổ bị thu nhỏ (0px / siêu nhỏ)."""
+        tiny = np.zeros((4, 4, 3), dtype=np.uint8)
+        empty = np.zeros((0, 0, 3), dtype=np.uint8)
 
-            with patch("modules.rally.safe_grab", side_effect=make_mock_grab(frame)):
-                restored = rally.ensure_map_overview(None, self.vp, self.mock_adb, self.stop_event)
+        self.assertEqual(rally._detect_pillarbox(empty), (0, 0))
+        self.assertFalse(rally._inspect_popup_card_bg(tiny)[0])
+        self.assertFalse(rally._inspect_popup_card_bg(empty)[0])
+        self.assertEqual(rally._handle_type_b_or_c_popup(tiny, (0, 0, 4, 4), self.mock_adb, self.stop_event), (False, False))
+        with patch("modules.rally.safe_grab", return_value=tiny):
+            self.assertEqual(rally._handle_rally_detail_popup(None, (0, 0, 4, 4), self.mock_adb, self.stop_event), (False, False))
 
-            self.assertTrue(restored)
-            self.assertGreaterEqual(len(self.mock_adb.taps), 1)
-            tap = self.mock_adb.taps[0]
-            self.assertAlmostEqual(tap[0] / self.gw_w, 0.08, delta=0.08)
-            self.assertAlmostEqual(tap[1] / self.gw_h, 0.77, delta=0.08)
+        # Viewport (0, 0, 0, 0) tạm thời rồi phục hồi -> vòng lặp không crash và dừng sạch khi stop_event set
+        calls = [0]
+        def vp_recover():
+            calls[0] += 1
+            if calls[0] == 1:
+                return (0, 0, 0, 0)
+            self.stop_event.set()
+            return None
+
+        rally._run_chat_rally_loop(object(), self.mock_adb, vp_recover, self.stop_event, lambda _m: None)
+        self.assertGreaterEqual(calls[0], 2)
 
     # -------------------------------------------------------------
     # CASE 13: User Uploaded 6 Real Screens Verification
@@ -1499,6 +1541,200 @@ class TestRallyCases(unittest.TestCase):
                 self.assertFalse(ij_s)
                 self.assertEqual(len(self.mock_adb.taps), 1)
                 self.assertAlmostEqual(self.mock_adb.taps[0][1] / gh_s, 0.945, delta=0.03)
+
+    def test_case_35_type_a_30_plus_rallies_deep_scroll_and_same_color_shift(self):
+        """Bảng Type A có 30+ Rally: phải kéo vượt 15+ trang tới kèo xanh ở cuối & không dừng sớm khi thẻ cùng màu dịch 1 nấc."""
+        def _make_deep_page(seed: int, has_green: bool = False) -> np.ndarray:
+            f = self._create_blank_frame(bg_bgr=(115, 65, 85))
+            f[0:int(self.gw_h * 0.145), :] = (35, 28, 35)
+            f[int(self.gw_h * 0.145):int(self.gw_h * 0.195), :] = (46, 36, 44)
+            rng = np.random.default_rng(seed)
+            for row_i, y_rel in enumerate((0.26, 0.48, 0.70)):
+                cy1 = int(self.gw_h * y_rel)
+                cy2 = int(self.gw_h * (y_rel + 0.17))
+                tone = rng.integers(85, 235, size=(3,), dtype=np.uint8).tolist()
+                f[cy1:cy2, int(self.gw_w * 0.08):int(self.gw_w * 0.90)] = tone
+                if has_green and row_i == 1:
+                    f[cy1 + 40:cy1 + 92, int(self.gw_w * 0.60):int(self.gw_w * 0.88)] = (35, 200, 50)
+                else:
+                    f[cy1 + 40:cy1 + 92, int(self.gw_w * 0.60):int(self.gw_w * 0.88)] = (150, 150, 150)
+            f[int(self.gw_h * 0.915):self.gw_h, :] = (30, 22, 26)
+            f[int(self.gw_h * 0.935):int(self.gw_h * 0.97), int(self.gw_w * 0.47):int(self.gw_w * 0.53)] = (245, 245, 245)
+            return f
+
+        # 16 trang xám (~30+ Rally), kèo xanh nằm tận trang 16 (index 15), trang 17 là đáy danh sách
+        pages = [_make_deep_page(1000 + i, has_green=(i == 15)) for i in range(17)]
+
+        def mock_grab_deep(sct, mon):
+            idx = min(len(self.mock_adb.swipes), len(pages) - 1)
+            return make_mock_grab(pages[idx])(sct, mon)
+
+        self.mock_adb.clear()
+        with patch("modules.rally.safe_grab", side_effect=mock_grab_deep):
+            is_pop, is_join = rally._handle_rally_detail_popup(
+                None, self.vp, self.mock_adb, self.stop_event, allow_type_d_close_x=False
+            )
+        self.assertTrue(is_pop)
+        self.assertTrue(is_join, "Phải kéo đủ sâu (>15 lượt cuộn) để bắt được kèo xanh trong danh sách 30+ Rally")
+        self.assertEqual(len(self.mock_adb.swipes), 17)
+        self.assertEqual(len(self.mock_adb.taps), 2)
+
+        # Kiểm tra trực tiếp ảnh thật efef6cd6 (3 thẻ Tù Và Sa Mạc đỏ giống nhau): dịch 1 thẻ (~0.22H) không được thấp hơn END_DIFF_THRESHOLD
+        p_real = r"C:\Users\ADMIN\.gemini\antigravity\brain\f7ca2c33-7382-4daa-a7f1-a9f1c3d16480\.user_uploaded\media_1795825453547_efef6cd6.jpg"
+        if os.path.exists(p_real):
+            raw_r = cv2.imread(p_real)
+            hr, wr = raw_r.shape[:2]
+            vp_r = raw_r[56:hr, 0:wr - 63]
+            gh_r = vp_r.shape[0]
+            shift_1 = int(gh_r * 0.220)
+            vp_shifted = vp_r.copy()
+            vp_shifted[int(gh_r * 0.18):int(gh_r * 0.88) - shift_1] = vp_r[int(gh_r * 0.18) + shift_1:int(gh_r * 0.88)]
+            sig_a = rally._extract_sheet_body_sig(vp_r)
+            sig_b = rally._extract_sheet_body_sig(vp_shifted)
+            diff_same_color = float(np.mean(np.abs(sig_a - sig_b)))
+            self.assertGreater(
+                diff_same_color,
+                float(config.RALLY_TYPE_A_END_DIFF_THRESHOLD),
+                f"Dịch 1 thẻ cùng màu trên ảnh thật (diff={diff_same_color:.2f}) không được kích hoạt dừng sớm!",
+            )
+
+    def test_case_36_type_a_bottom_edge_btn_and_live_rescan_on_shift(self):
+        """(1) Nút xanh sát đáy (0.865..0.910) phải bấm đúng tâm, bỏ qua lát cắt mỏng <0.022H; (2) Bấm nút 2 phải quét lại tọa độ live khi danh sách tự trôi."""
+        def _make_type_a_base() -> np.ndarray:
+            f = self._create_blank_frame(bg_bgr=(115, 65, 85))
+            f[0:int(self.gw_h * 0.145), :] = (35, 28, 35)
+            f[int(self.gw_h * 0.145):int(self.gw_h * 0.195), :] = (46, 36, 44)
+            f[int(self.gw_h * 0.915):self.gw_h, :] = (30, 22, 26)
+            f[int(self.gw_h * 0.935):int(self.gw_h * 0.97), int(self.gw_w * 0.47):int(self.gw_w * 0.53)] = (245, 245, 245)
+            return f
+
+        # 1. Nút đáy đầy đủ ở [0.865..0.910] -> phải bắt đúng tâm (~0.886), không bị cắt ở 0.880
+        f_bot_full = _make_type_a_base()
+        f_bot_full[int(self.gw_h * 0.865):int(self.gw_h * 0.910), int(self.gw_w * 0.65):int(self.gw_w * 0.93)] = (35, 200, 50)
+        btns_full = rally._get_type_a_green_buttons(f_bot_full)
+        self.assertEqual(len(btns_full), 1)
+        self.assertAlmostEqual(btns_full[0][1] / self.gw_h, 0.886, delta=0.01)
+
+        # Lát cắt quá mỏng sát mép dưới [0.896..0.910] (<0.022H) -> phải bỏ qua để trang cuộn sau bấm chuẩn tâm
+        f_bot_sliver = _make_type_a_base()
+        f_bot_sliver[int(self.gw_h * 0.896):int(self.gw_h * 0.910), int(self.gw_w * 0.65):int(self.gw_w * 0.93)] = (35, 200, 50)
+        self.assertEqual(rally._get_type_a_green_buttons(f_bot_sliver), [])
+
+        # 2. Live re-scan trong _tap_type_a_page_buttons:
+        # Frame đầu có 2 nút xanh tại Y=0.35 và Y=0.60; sau khi bấm nút 1, thẻ trên biến mất làm nút 2 trôi lên Y=0.48
+        f_before = _make_type_a_base()
+        f_before[int(self.gw_h * 0.30):int(self.gw_h * 0.38), int(self.gw_w * 0.25):int(self.gw_w * 0.60)] = (210, 190, 140)
+        f_before[int(self.gw_h * 0.33):int(self.gw_h * 0.375), int(self.gw_w * 0.65):int(self.gw_w * 0.93)] = (35, 200, 50)
+        f_before[int(self.gw_h * 0.55):int(self.gw_h * 0.63), int(self.gw_w * 0.25):int(self.gw_w * 0.60)] = (140, 190, 220)
+        f_before[int(self.gw_h * 0.58):int(self.gw_h * 0.625), int(self.gw_w * 0.65):int(self.gw_w * 0.93)] = (35, 200, 50)
+
+        f_after_tap1 = _make_type_a_base()
+        # Nút 1 đã thành xám, nút 2 trôi lên Y=0.46..0.505 (tâm ~0.482 thay vì 0.602 cũ!)
+        f_after_tap1[int(self.gw_h * 0.24):int(self.gw_h * 0.285), int(self.gw_w * 0.65):int(self.gw_w * 0.93)] = (150, 150, 150)
+        f_after_tap1[int(self.gw_h * 0.43):int(self.gw_h * 0.51), int(self.gw_w * 0.25):int(self.gw_w * 0.60)] = (140, 190, 220)
+        f_after_tap1[int(self.gw_h * 0.46):int(self.gw_h * 0.505), int(self.gw_w * 0.65):int(self.gw_w * 0.93)] = (35, 200, 50)
+
+        f_after_tap2 = _make_type_a_base()
+        f_after_tap2[int(self.gw_h * 0.46):int(self.gw_h * 0.505), int(self.gw_w * 0.65):int(self.gw_w * 0.93)] = (150, 150, 150)
+
+        def mock_grab_live(sct, mon):
+            taps_n = len(self.mock_adb.taps)
+            if taps_n == 0:
+                return make_mock_grab(f_before)(sct, mon)
+            if taps_n == 1:
+                return make_mock_grab(f_after_tap1)(sct, mon)
+            return make_mock_grab(f_after_tap2)(sct, mon)
+
+        self.mock_adb.clear()
+        with patch("modules.rally.safe_grab", side_effect=mock_grab_live):
+            joined, closed_ext, _ = rally._tap_type_a_page_buttons(
+                None, self.vp, self.mock_adb, f_before, self.stop_event, None, "Test"
+            )
+        self.assertTrue(joined)
+        self.assertFalse(closed_ext)
+        self.assertEqual(len(self.mock_adb.taps), 2)
+        self.assertAlmostEqual(self.mock_adb.taps[0][1] / self.gw_h, 0.352, delta=0.015)
+        self.assertAlmostEqual(self.mock_adb.taps[1][1] / self.gw_h, 0.482, delta=0.015)
+
+    def test_case_37_type_a_slow_anti_inertia_swipe_and_two_frame_settle_guard(self):
+        """MSS: Chờ đủ 2 nhịp đứng yên liên tiếp khi có quán tính/nảy hồi (rebound) và xác minh tốc độ vuốt chậm chống trôi."""
+        # 1. Xác minh cấu hình vuốt Type A chậm chống fling quán tính
+        span_rel = abs(float(config.RALLY_TYPE_A_SWIPE_BOTTOM_Y) - float(config.RALLY_TYPE_A_SWIPE_TOP_Y))
+        self.assertLessEqual(span_rel, 0.38)
+        self.assertGreaterEqual(int(config.RALLY_TYPE_A_SWIPE_DURATION_MS), 750)
+        self.assertGreaterEqual(int(config.RALLY_TYPE_A_MAX_SCROLLS), 24)
+
+        # 2. Mô phỏng quán tính nảy nhẹ: frame A -> frame B (tạm chậm 1 nhịp) -> frame B -> frame C (dừng hẳn tại 0.42) -> frame C -> frame C
+        def _make_btn_page(y_rel: float) -> np.ndarray:
+            f = self._create_blank_frame(bg_bgr=(115, 65, 85))
+            f[0:int(self.gw_h * 0.145), :] = (35, 28, 35)
+            f[int(self.gw_h * 0.145):int(self.gw_h * 0.195), :] = (46, 36, 44)
+            f[int(self.gw_h * (y_rel - 0.04)):int(self.gw_h * (y_rel + 0.07)), int(self.gw_w * 0.10):int(self.gw_w * 0.88)] = (210, 195, 220)
+            f[int(self.gw_h * y_rel):int(self.gw_h * (y_rel + 0.045)), int(self.gw_w * 0.65):int(self.gw_w * 0.93)] = (35, 200, 50)
+            f[int(self.gw_h * 0.915):self.gw_h, :] = (30, 22, 26)
+            f[int(self.gw_h * 0.935):int(self.gw_h * 0.97), int(self.gw_w * 0.47):int(self.gw_w * 0.53)] = (245, 245, 245)
+            return f
+
+        f_drift1 = _make_btn_page(0.55)
+        f_bounce_pause = _make_btn_page(0.47)
+        f_final = _make_btn_page(0.42)
+        seq = [f_drift1, f_bounce_pause, f_bounce_pause, f_final, f_final, f_final]
+        idx = [0]
+
+        def mock_grab_rebound(sct, mon):
+            cur = seq[min(idx[0], len(seq) - 1)]
+            idx[0] += 1
+            return make_mock_grab(cur)(sct, mon)
+
+        mss_dummy = object()
+        with patch("modules.rally.safe_grab", side_effect=mock_grab_rebound):
+            settled = rally._grab_settled_type_a_frame(mss_dummy, self.vp, self.stop_event)
+
+        btns = rally._get_type_a_green_buttons(settled)
+        self.assertEqual(len(btns), 1)
+        self.assertAlmostEqual(btns[0][1] / self.gw_h, 0.441, delta=0.015, msg="Phải đợi qua nhịp nảy giả để lấy đúng khung hình dừng hẳn tại 0.42!")
+
+    def test_case_38_type_a_three_rally_sheet_no_scroll_loop_with_bounce_and_anim(self):
+        """Bảng Type A chỉ có 3 Rally (kể cả khi bị nảy hồi ~10px & avatar nhấp nháy) -> Dừng ngay sau 1 nhịp kiểm tra, KHÔNG loop 26 lần!"""
+        p_three = r"C:\Users\ADMIN\.gemini\antigravity\brain\98d83462-aafa-44dc-b432-053c4aab673b\.user_uploaded\media_1796092755973_be6f3ec7.jpg"
+        if os.path.exists(p_three):
+            raw3 = cv2.imread(p_three)
+            vp3 = raw3[56:raw3.shape[0], 0:raw3.shape[1] - 63]
+        else:
+            vp3 = self._create_blank_frame(bg_bgr=(115, 65, 85))
+            vp3[0:int(self.gw_h * 0.145), :] = (35, 28, 35)
+            vp3[int(self.gw_h * 0.145):int(self.gw_h * 0.195), :] = (46, 36, 44)
+            for row_i, y_rel in enumerate((0.26, 0.48, 0.70)):
+                cy1, cy2 = int(self.gw_h * y_rel), int(self.gw_h * (y_rel + 0.17))
+                vp3[cy1:cy2, int(self.gw_w * 0.08):int(self.gw_w * 0.90)] = (180 + row_i * 15, 110, 140)
+                vp3[cy1 + 30:cy1 + 70, int(self.gw_w * 0.25):int(self.gw_w * 0.55)] = (60, 40 + row_i * 40, 200)
+                vp3[cy1 + 40:cy1 + 85, int(self.gw_w * 0.65):int(self.gw_w * 0.92)] = (150, 150, 150)
+            vp3[int(self.gw_h * 0.915):self.gw_h, :] = (30, 22, 26)
+            vp3[int(self.gw_h * 0.935):int(self.gw_h * 0.97), int(self.gw_w * 0.47):int(self.gw_w * 0.53)] = (245, 245, 245)
+
+        gh3, gw3 = vp3.shape[:2]
+        # Mô phỏng sau cú vuốt: danh sách nảy hồi lệch 8px + khung avatar bên trái nhấp nháy
+        vp3_bounced = np.roll(vp3, -8, axis=0)
+        rng = np.random.default_rng(77)
+        vp3_bounced[int(gh3 * 0.33):int(gh3 * 0.39), int(gw3 * 0.28):int(gw3 * 0.42)] = rng.integers(
+            40, 220, size=vp3_bounced[int(gh3 * 0.33):int(gh3 * 0.39), int(gw3 * 0.28):int(gw3 * 0.42)].shape, dtype=np.uint8
+        )
+
+        def mock_grab_three(sct, mon):
+            cur = vp3 if len(self.mock_adb.swipes) == 0 else vp3_bounced
+            return make_mock_grab(cur)(sct, mon)
+
+        self.mock_adb.clear()
+        self.mock_adb.screen_size = (gw3, gh3)
+        with patch("modules.rally.safe_grab", side_effect=mock_grab_three):
+            is_pop, is_join = rally._handle_rally_detail_popup(
+                None, (0, 0, gw3, gh3), self.mock_adb, self.stop_event, allow_type_d_close_x=False
+            )
+        self.assertTrue(is_pop)
+        self.assertFalse(is_join)
+        self.assertEqual(len(self.mock_adb.swipes), 1, "Danh sách 3 Rally chỉ được kiểm tra cuộn 1 nhịp rồi dừng ngay, không được loop!")
+        self.assertEqual(len(self.mock_adb.taps), 1)
+        self.assertAlmostEqual(self.mock_adb.taps[0][1] / gh3, 0.95, delta=0.04)
 
 
 if __name__ == "__main__":
