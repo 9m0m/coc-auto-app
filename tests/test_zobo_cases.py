@@ -231,6 +231,34 @@ class TestZoboShooterFSM(unittest.TestCase):
         empty_res = zobo.track_shaman_local_roi(empty_canvas, 100, 200, tpls, 0.58)
         self.assertFalse(empty_res.found)
 
+    def test_lobby_directional_navigation_for_200x_500x_1000x(self):
+        """Kiểm tra chuyển phòng thông minh trái/phải cho acc mở 10 phòng (1×..1000×) và chặn khi chưa mở khóa."""
+        # Đang đứng ở 1000× (idx=9/10) mà muốn săn 200× (idx=7) -> phải bấm lùi trái (<), không kẹt bấm phải!
+        st_200 = zobo.ZoboRunState(submode="hunt_200x")
+        obs_1000 = zobo.ZoboFrameObservation(screen="lobby", arena_tier="1000x", lobby_dot_index=9, lobby_dot_count=10)
+        act_left, _ = zobo.decide_zobo_action(obs_1000, st_200, now=1.0)
+        self.assertEqual(act_left, "LOBBY_SWITCH_LEFT")
+
+        # Đang đứng ở 200× (idx=7/10) mà muốn săn 500× (idx=8) -> bấm tiến phải (>)
+        st_500 = zobo.ZoboRunState(submode="hunt_500x")
+        obs_200_10 = zobo.ZoboFrameObservation(screen="lobby", arena_tier="200x", lobby_dot_index=7, lobby_dot_count=10)
+        act_right, _ = zobo.decide_zobo_action(obs_200_10, st_500, now=2.0)
+        self.assertEqual(act_right, "LOBBY_SWITCH_RIGHT")
+
+        # Đứng đúng 500× / 1000× -> LOBBY_START
+        obs_500 = zobo.ZoboFrameObservation(screen="lobby", arena_tier="500x", lobby_dot_index=8, lobby_dot_count=10)
+        self.assertEqual(zobo.decide_zobo_action(obs_500, st_500, now=3.0)[0], "LOBBY_START")
+        st_1000 = zobo.ZoboRunState(submode="hunt_1000x")
+        self.assertEqual(zobo.decide_zobo_action(obs_1000, st_1000, now=4.0)[0], "LOBBY_START")
+
+        # Acc chỉ mở 8 phòng (tới 200×) mà chọn 500× -> SAFE_PAUSE, không bấm mù
+        obs_200_8 = zobo.ZoboFrameObservation(screen="lobby", arena_tier="200x", lobby_dot_index=7, lobby_dot_count=8)
+        self.assertEqual(zobo.decide_zobo_action(obs_200_8, st_500, now=5.0)[0], "SAFE_PAUSE")
+
+        # Ước tính xu theo hệ số 500× và 1000×
+        self.assertAlmostEqual(zobo.estimate_zobo_coins_spent(8.0, use_enrage=False, multiplier=500), 13720, delta=50)
+        self.assertAlmostEqual(zobo.estimate_zobo_coins_spent(8.0, use_enrage=False, multiplier=1000), 27440, delta=100)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

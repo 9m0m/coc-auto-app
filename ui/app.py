@@ -220,13 +220,11 @@ class AutoApp(ctk.CTk):
         self._zobo_submode_map: Dict[str, str] = {
             "Farm Buff 1×": "farm_1x",
             "Săn Shaman 200×": "hunt_200x",
+            "Săn Shaman 500×": "hunt_500x",
+            "Săn Shaman 1000×": "hunt_1000x",
             "Test 200× (0 xu)": "dry_run",
         }
-        self._zobo_fire_sec_map: Dict[str, float] = {
-            "8s (~5.5K xu · Mặc định)": 8.0,
-            "12s (Còn 8s · ~8.2K xu)": 12.0,
-            "14.5s (~10K xu · Chỉ Lock On)": 14.5,
-        }
+        self._zobo_fire_sec_map: Dict[str, float] = self._build_zobo_fire_sec_map(200)
         self.selected_hotkey: str = getattr(config, "DEFAULT_HOTKEY", "F8")
         self._hotkey_handle = None
 
@@ -821,7 +819,7 @@ class AutoApp(ctk.CTk):
         elif self.selected_mode == "zobo":
             if self.zobo_submode == "farm_1x":
                 tip = "Khuyên dùng ADB chạy ngầm (không chiếm chuột) · MSS sẽ chiếm chuột"
-            elif self.zobo_submode == "hunt_200x":
+            elif self.zobo_submode in ("hunt_200x", "hunt_500x", "hunt_1000x"):
                 tip = "Khuyên dùng MSS (chiếm chuột, thoát nhanh ~0.12s khi Shaman chết/KS)"
             else:
                 tip = "Chỉ ra vào 200× quét Shaman & ghi log · Không bắn, không tốn xu"
@@ -850,25 +848,43 @@ class AutoApp(ctk.CTk):
             self.row_capture.pack(fill="x", pady=(0, 4))
         elif self.selected_mode == "zobo":
             self.row_zobo_submode.pack(fill="x", pady=(0, 6))
-            if self.zobo_submode == "hunt_200x":
+            if self.zobo_submode in ("hunt_200x", "hunt_500x", "hunt_1000x"):
                 self.row_zobo_fire.pack(fill="x", pady=(0, 6))
-            if self.zobo_submode in ("farm_1x", "hunt_200x"):
+            if self.zobo_submode in ("farm_1x", "hunt_200x", "hunt_500x", "hunt_1000x"):
                 self.row_zobo_enrage.pack(fill="x", pady=(0, 6))
             self.row_capture.pack(fill="x", pady=(0, 4))
 
         self._update_mode_hint()
 
+    def _build_zobo_fire_sec_map(self, mult: int) -> Dict[str, float]:
+        """Tạo nhãn thời gian bắn tối đa kèm ước tính xu chuẩn theo hệ số 200× / 500× / 1000×."""
+        scale = float(mult) / 200.0
+        k8 = 5.5 * scale
+        k12 = 8.2 * scale
+        k14 = 10.0 * scale
+        return {
+            f"8s (~{k8:.1f}K xu · Mặc định)": 8.0,
+            f"12s (Còn 8s · ~{k12:.1f}K xu)": 12.0,
+            f"14.5s (~{k14:.1f}K xu · Chỉ Lock On)": 14.5,
+        }
+
     def _on_zobo_submode_changed(self, label: str) -> None:
         if self.is_running:
             return
         self.zobo_submode = self._zobo_submode_map.get(label, "farm_1x")
-        # Tự chọn mặc định Cuồng Nộ an toàn theo chế độ (1× = Tự bật, 200× = Tắt để tránh đốt xu)
+        # Tự chọn mặc định Cuồng Nộ an toàn theo chế độ (1× = Tự bật, 200×/500×/1000× = Tắt để tránh đốt xu)
         if self.zobo_submode == "farm_1x":
             self.zobo_use_enrage = True
             self._update_pair_style(self.btn_zobo_enrage_on, self.btn_zobo_enrage_off)
-        elif self.zobo_submode == "hunt_200x":
+        elif self.zobo_submode in ("hunt_200x", "hunt_500x", "hunt_1000x"):
             self.zobo_use_enrage = False
             self._update_pair_style(self.btn_zobo_enrage_off, self.btn_zobo_enrage_on)
+            mult = 500 if self.zobo_submode == "hunt_500x" else (1000 if self.zobo_submode == "hunt_1000x" else 200)
+            self._zobo_fire_sec_map = self._build_zobo_fire_sec_map(mult)
+            keys = list(self._zobo_fire_sec_map.keys())
+            self.opt_zobo_fire.configure(values=keys)
+            matched_key = next((k for k, v in self._zobo_fire_sec_map.items() if abs(v - self.zobo_max_fire_sec) < 0.1), keys[0])
+            self.opt_zobo_fire.set(matched_key)
         self.log(f"Zobo: Chế độ -> {label}")
         self._refresh_option_rows()
 

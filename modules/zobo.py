@@ -44,7 +44,9 @@ class ZoboFrameObservation:
     """Trạng thái quan sát được từ một khung hình game Zobo Shooter."""
 
     screen: str = "unknown"  # "lobby" | "arena" | "unknown"
-    arena_tier: str = "other"  # "1x" | "200x" | "other"
+    arena_tier: str = "other"  # "1x" | "200x" | "500x" | "1000x" | "other"
+    lobby_dot_index: int = -1
+    lobby_dot_count: int = 0
     lockon_score: float = 0.0
     enrage_score: float = 0.0
     lockon_available: bool = False
@@ -105,11 +107,37 @@ def load_zobo_templates() -> Dict[str, np.ndarray]:
     return _zobo_templates_cache
 
 
-def estimate_zobo_coins_spent(elapsed_sec: float, use_enrage: bool = False) -> int:
-    """Ước tính số xu đã tiêu ở phòng 200× theo số đo thực tế (~686 xu/s chỉ Lock On)."""
-    base_rate = float(getattr(config, "ZOBO_200X_EST_COINS_PER_SEC", 686.0))
+def estimate_zobo_coins_spent(
+    elapsed_sec: float,
+    use_enrage: bool = False,
+    multiplier: int = 200,
+) -> int:
+    """Ước tính số xu đã tiêu theo số đo thực tế (~686 xu/s ở 200× khi chỉ bật Lock On)."""
+    base_rate = float(getattr(config, "ZOBO_200X_EST_COINS_PER_SEC", 686.0)) * (
+        float(max(1, multiplier)) / 200.0
+    )
     mult = float(getattr(config, "ZOBO_200X_ENRAGE_SPEED_MULT", 2.5)) if use_enrage else 1.0
     return max(0, int(round(max(0.0, float(elapsed_sec)) * base_rate * mult)))
+
+
+def _get_hunt_multiplier(submode: str) -> int:
+    """Trả về hệ số xu (200 / 500 / 1000) của chế độ săn Shaman."""
+    if submode == "hunt_500x":
+        return 500
+    if submode == "hunt_1000x":
+        return 1000
+    return 200
+
+
+def _tier_to_dot_index(tier: str) -> int:
+    """Ánh xạ mã phòng sang chỉ số chấm tròn (0-based) trên thanh chọn phòng Lobby."""
+    if tier == "1x":
+        return 0
+    if tier == "500x":
+        return int(getattr(config, "ZOBO_LOBBY_500X_DOT_INDEX", 8))
+    if tier == "1000x":
+        return int(getattr(config, "ZOBO_LOBBY_1000X_DOT_INDEX", 9))
+    return int(getattr(config, "ZOBO_LOBBY_200X_DOT_INDEX", 7))
 
 
 def _sleep_check(seconds: float, stop_event: threading.Event) -> bool:
@@ -419,18 +447,88 @@ def detect_lobby_arrow(frame: np.ndarray, side: str) -> Optional[Tuple[float, fl
         return None
 
 
+def detect_lobby_dots(frame: np.ndarray) -> Tuple[int, int]:
+    """Đếm vị trí chấm vàng (0-based) và tổng số chấm phòng ở Lobby (hỗ trợ 8..10 phòng: 1×..1000×)."""
+    if frame is None or frame.size == 0:
+        return -1, 0
+    vp_s = _zobo_vp_scale(frame.shape[1])
+    dots_crop, _, _ = crop_rel(
+        frame,
+        getattr(config, "ZOBO_LOBBY_DOTS_REL", (0.180, 0.635, 0.820, 0.705)),
+    )
+    if dots_crop is None or dots_crop.size == 0:
+        return -1, 0
+    try:
+        hsv = cv2.cvtColor(dots_crop, cv2.COLOR_BGR2HSV)
+        mask = cv2.inRange(
+            hsv,
+            np.array(getattr(config, "HSV_ZOBO_PILL_1X_YELLOW_LOWER", [18, 120, 170]), dtype=np.uint8),
+            np.array(getattr(config, "HSV_ZOBO_PILL_1X_YELLOW_UPPER", [36, 255, 255]), dtype=np.uint8),
+        )
+        ys, xs = np.where(mask > 0)
+        min_px = int(getattr(config, "ZOBO_LOBBY_DOT_MIN_PX", 12))
+        if xs.size < min_px:
+            return -1, 0
+        yx = float(np.mean(xs))
+        yy = float(np.mean(ys))
+        ch = dots_crop.shape[0]
+        band_half = max(14, int(18 * vp_s))
+        by1 = max(0, int(yy - band_half))
+        by2 = min(ch, int(yy + band_half))
+        dark_max = int(getattr(config, "ZOBO_LOBBY_DOT_DARK_VAL_MAX", 70))
+        dark = (hsv[by1:by2, :, 2] < dark_max).astype(np.uint8)
+        num_l, _, stats, centroids = cv2.connectedComponentsWithStats(dark)
+        area_s = vp_s * vp_s
+        min_d_area, max_d_area = max(15, int(20 * area_s)), int(1400 * area_s)
+        min_d_bw, max_d_bw = max(5, int(6 * vp_s)), int(38 * vp_s)
+        dot_xs: List[float] = []
+        for idx in range(1, num_l):
+            area = int(stats[idx, cv2.CC_STAT_AREA])
+            bw = int(stats[idx, cv2.CC_STAT_WIDTH])
+            bh = int(stats[idx, cv2.CC_STAT_HEIGHT])
+            if (
+                min_d_area <= area <= max_d_area
+                and 0.55 <= (float(bw) / float(max(1, bh))) <= 1.75
+                and min_d_bw <= bw <= max_d_bw
+            ):
+                dot_xs.append(float(centroids[idx][0]))
+        dot_xs.sort()
+        merge_px = float(getattr(config, "ZOBO_LOBBY_DOT_MERGE_PX", 10.0)) * vp_s
+        merged: List[float] = []
+        for dx in dot_xs:
+            if not merged or abs(dx - merged[-1]) > merge_px:
+                merged.append(dx)
+        if len(merged) >= 4:
+            left_cnt = sum(1 for dx in merged if dx < yx - merge_px)
+            return left_cnt, len(merged)
+    except cv2.error as exc:
+        logger.warning(f"Lỗi đọc chấm chọn phòng Lobby Zobo: {exc}")
+    return -1, 0
+
+
 def detect_arena_tier(frame: np.ndarray, screen: str) -> str:
     """
-    Phân biệt phòng 1× hay 200×:
-    - Ở Lobby: đếm vị trí tương đối của chấm vàng trên hàng chấm chọn phòng (tự scale theo VP 484px..1080px),
-      chấm #0 (left=0) là 1×, chấm #7 (left=7) là 200×.
-    - Ở Arena: kiểm tra màu HSV của nhãn hệ số ở góc trên.
+    Phân biệt phòng 1× / 200× / 500× / 1000×:
+    - Ở Lobby: đếm vị trí chấm vàng (0=1×, 7=200×, 8=500×, 9=1000×), chống lệch tỉ lệ/DPI/toolbar.
+    - Ở Arena: kiểm tra màu HSV của nhãn hệ số ở góc trên (nhãn cầu vồng trả về '200x').
     """
     if frame is None or frame.size == 0:
         return "other"
 
     if screen == "lobby":
-        vp_s = _zobo_vp_scale(frame.shape[1])
+        dot_idx, dot_cnt = detect_lobby_dots(frame)
+        if dot_idx >= 0 and dot_cnt >= 4:
+            if dot_idx == 0:
+                return "1x"
+            if dot_idx == int(getattr(config, "ZOBO_LOBBY_200X_DOT_INDEX", 7)):
+                return "200x"
+            if dot_idx == int(getattr(config, "ZOBO_LOBBY_500X_DOT_INDEX", 8)):
+                return "500x"
+            if dot_idx == int(getattr(config, "ZOBO_LOBBY_1000X_DOT_INDEX", 9)):
+                return "1000x"
+            return "other"
+
+        # Fallback khi ảnh quá mờ không tách đủ chấm tròn
         dots_crop, _, _ = crop_rel(
             frame,
             getattr(config, "ZOBO_LOBBY_DOTS_REL", (0.180, 0.635, 0.820, 0.705)),
@@ -443,56 +541,16 @@ def detect_arena_tier(frame: np.ndarray, screen: str) -> str:
                     np.array(getattr(config, "HSV_ZOBO_PILL_1X_YELLOW_LOWER", [18, 120, 170]), dtype=np.uint8),
                     np.array(getattr(config, "HSV_ZOBO_PILL_1X_YELLOW_UPPER", [36, 255, 255]), dtype=np.uint8),
                 )
-                ys, xs = np.where(mask > 0)
-                min_px = int(getattr(config, "ZOBO_LOBBY_DOT_MIN_PX", 12))
-                if xs.size >= min_px:
-                    yx = float(np.mean(xs))
-                    yy = float(np.mean(ys))
-                    ch = dots_crop.shape[0]
-                    band_half = max(14, int(18 * vp_s))
-                    by1 = max(0, int(yy - band_half))
-                    by2 = min(ch, int(yy + band_half))
-                    dark_max = int(getattr(config, "ZOBO_LOBBY_DOT_DARK_VAL_MAX", 70))
-                    dark = (hsv[by1:by2, :, 2] < dark_max).astype(np.uint8)
-                    num_l, _, stats, centroids = cv2.connectedComponentsWithStats(dark)
-                    area_s = vp_s * vp_s
-                    min_d_area, max_d_area = max(15, int(20 * area_s)), int(1400 * area_s)
-                    min_d_bw, max_d_bw = max(5, int(6 * vp_s)), int(38 * vp_s)
-                    dot_xs: List[float] = []
-                    for idx in range(1, num_l):
-                        area = int(stats[idx, cv2.CC_STAT_AREA])
-                        bw = int(stats[idx, cv2.CC_STAT_WIDTH])
-                        bh = int(stats[idx, cv2.CC_STAT_HEIGHT])
-                        if (
-                            min_d_area <= area <= max_d_area
-                            and 0.55 <= (float(bw) / float(max(1, bh))) <= 1.75
-                            and min_d_bw <= bw <= max_d_bw
-                        ):
-                            dot_xs.append(float(centroids[idx][0]))
-                    dot_xs.sort()
-                    merge_px = float(getattr(config, "ZOBO_LOBBY_DOT_MERGE_PX", 10.0)) * vp_s
-                    merged: List[float] = []
-                    for dx in dot_xs:
-                        if not merged or abs(dx - merged[-1]) > merge_px:
-                            merged.append(dx)
-                    if len(merged) >= 4:
-                        left_cnt = sum(1 for dx in merged if dx < yx - merge_px)
-                        target_200_idx = int(getattr(config, "ZOBO_LOBBY_200X_DOT_INDEX", 7))
-                        if left_cnt == 0:
-                            return "1x"
-                        if left_cnt == target_200_idx:
-                            return "200x"
-                        return "other"
-
-                    # Fallback khi ảnh quá mờ không tách đủ chấm tròn
-                    dot_x_rel = yx / float(dots_crop.shape[1])
+                _, xs = np.where(mask > 0)
+                if xs.size >= int(getattr(config, "ZOBO_LOBBY_DOT_MIN_PX", 12)):
+                    dot_x_rel = float(np.mean(xs)) / float(dots_crop.shape[1])
                     if dot_x_rel <= float(getattr(config, "ZOBO_LOBBY_DOT_1X_MAX_X", 0.21)):
                         return "1x"
                     if dot_x_rel >= float(getattr(config, "ZOBO_LOBBY_DOT_200X_MIN_X", 0.84)):
                         return "200x"
                     return "other"
             except cv2.error as exc:
-                logger.warning(f"Lỗi đọc chấm chọn phòng Lobby Zobo: {exc}")
+                logger.warning(f"Lỗi fallback đọc chấm chọn phòng Lobby Zobo: {exc}")
 
     pill_rel = (
         getattr(config, "ZOBO_ARENA_PILL_REL", (0.550, 0.015, 0.720, 0.065))
@@ -867,6 +925,7 @@ def analyze_zobo_frame(
 
     if is_lobby_yellow:
         obs.screen = "lobby"
+        obs.lobby_dot_index, obs.lobby_dot_count = detect_lobby_dots(frame)
         obs.arena_tier = detect_arena_tier(frame, "lobby")
         return obs
 
@@ -875,9 +934,13 @@ def analyze_zobo_frame(
 
 
 def _target_tier_for_state(state: ZoboRunState) -> str:
-    """Trả về loại phòng mục tiêu ('1x' hoặc '200x') theo chế độ hiện tại."""
+    """Trả về loại phòng mục tiêu ('1x', '200x', '500x', '1000x') theo chế độ hiện tại."""
     if state.submode == "farm_1x":
         return "1x"
+    if state.submode == "hunt_500x":
+        return "500x"
+    if state.submode == "hunt_1000x":
+        return "1000x"
     if state.submode == "auto_full":
         return "1x" if state.auto_goal == "farm_1x" else "200x"
     return "200x"
@@ -910,7 +973,23 @@ def decide_zobo_action(
         if obs.arena_tier != target_tier:
             if target_tier == "1x":
                 return "LOBBY_SWITCH_TO_1X", f"Đang ở Lobby ({obs.arena_tier}) -> Chuyển về phòng 1×"
-            return "LOBBY_SWITCH_TO_200X", f"Đang ở Lobby ({obs.arena_tier}) -> Chuyển sang phòng 200×"
+            target_idx = _tier_to_dot_index(target_tier)
+            if obs.lobby_dot_index >= 0 and obs.lobby_dot_count >= 4:
+                if target_idx >= obs.lobby_dot_count:
+                    return (
+                        "SAFE_PAUSE",
+                        f"Acc chưa mở khóa phòng {target_tier} (chỉ có {obs.lobby_dot_count} phòng) -> Tạm dừng an toàn!",
+                    )
+                if obs.lobby_dot_index > target_idx:
+                    return (
+                        "LOBBY_SWITCH_LEFT",
+                        f"Đang ở Lobby ({obs.arena_tier}) -> Lùi trái (<) về phòng {target_tier}",
+                    )
+                return (
+                    "LOBBY_SWITCH_RIGHT",
+                    f"Đang ở Lobby ({obs.arena_tier}) -> Tiến phải (>) sang phòng {target_tier}",
+                )
+            return "LOBBY_SWITCH_TO_200X", f"Đang ở Lobby ({obs.arena_tier}) -> Chuyển sang phòng {target_tier}"
         return "LOBBY_START", f"Lobby đúng phòng {target_tier} -> Bấm Bắt Đầu Ngay"
 
     # 2. Đang ở ARENA — Nếu lỡ mở Popup Profile người chơi -> đóng ngay lập tức
@@ -918,7 +997,13 @@ def decide_zobo_action(
         return "DISMISS_PROFILE_POPUP", "Phát hiện Popup Profile người chơi -> Tự đóng ngay"
 
     # Kiểm tra đúng loại phòng trước khi cho phép làm bất cứ gì
-    if obs.arena_tier != target_tier:
+    # Lưu ý: 200× / 500× / 1000× trong Arena đều dùng chung nhãn cầu vồng ('200x')
+    high_tiers = ("200x", "500x", "1000x")
+    arena_matches_target = (
+        obs.arena_tier == target_tier
+        or (target_tier in high_tiers and obs.arena_tier in high_tiers)
+    )
+    if not arena_matches_target:
         state.reset_arena_tracking()
         return "EXIT_ARENA", f"Sai phòng ({obs.arena_tier} != {target_tier}) -> Thoát ngay về Lobby"
 
@@ -935,20 +1020,21 @@ def decide_zobo_action(
                 return "EXIT_ARENA", f"Đã farm 1× đủ {int(elapsed_farm)}s -> Thoát để chuyển sang 200×"
         return "FARM_1X_TICK", "Farm Buff 1× (Bắn sân + Cuồng Nộ, không bấm Khóa Mục Tiêu)"
 
-    # 4. CHẾ ĐỘ SĂN SHAMAN 200× / DRY-RUN 200×
+    # 4. CHẾ ĐỘ SĂN SHAMAN 200× / 500× / 1000× / DRY-RUN 200×
+    hunt_mult = _get_hunt_multiplier(state.submode)
     # 4a. Đang trong pha chiến đấu với Shaman (MONITOR_FIGHT)
     if state.phase == "FIGHTING":
         elapsed_fire = now - state.fight_start_time
-        # Lớp ngắt 1: Chạm giới hạn thời gian bắn tối đa (mặc định 12.0s = còn 8s Lock On)
+        # Lớp ngắt 1: Chạm giới hạn thời gian bắn tối đa
         if elapsed_fire >= state.max_fire_sec:
-            est_coins = estimate_zobo_coins_spent(elapsed_fire, state.use_enrage_200x)
+            est_coins = estimate_zobo_coins_spent(elapsed_fire, state.use_enrage_200x, multiplier=hunt_mult)
             state.reset_arena_tracking()
             return (
                 "EXIT_ARENA",
                 f"Thoát Shaman sau {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) · Hết thời gian tối đa ({state.max_fire_sec:.1f}s)",
             )
 
-        # Lớp ngắt 2: Shaman biến mất / chết / bị KS (chỉ kích hoạt sau 1.0s đầu và mất dấu liên tục >= 0.75s)
+        # Lớp ngắt 2: Shaman biến mất / chết / bị KS (chỉ kích hoạt sau 1.0s đầu và mất dấu liên tục >= 0.95s)
         if obs.shaman.found:
             state.missing_frames = 0
             state.missing_since = 0.0
@@ -966,7 +1052,7 @@ def decide_zobo_action(
         miss_limit = int(getattr(config, "ZOBO_MISSING_FRAMES_TO_EXIT", 2))
         miss_sec = float(getattr(config, "ZOBO_SHAMAN_MISSING_EXIT_SEC", 0.75))
         if state.missing_frames >= miss_limit and (now - state.missing_since) >= miss_sec:
-            est_coins = estimate_zobo_coins_spent(elapsed_fire, state.use_enrage_200x)
+            est_coins = estimate_zobo_coins_spent(elapsed_fire, state.use_enrage_200x, multiplier=hunt_mult)
             state.reset_arena_tracking()
             return (
                 "EXIT_ARENA",
@@ -1069,10 +1155,14 @@ def run_zobo_loop(
         "dry_run": "Test 200× (0 xu)",
         "farm_1x": "Farm Buff 1×",
         "hunt_200x": "Săn Shaman 200×",
+        "hunt_500x": "Săn Shaman 500×",
+        "hunt_1000x": "Săn Shaman 1000×",
         "auto_full": "Auto Đầy Đủ (1× ↔ 200×)",
     }
+    hunt_mult = _get_hunt_multiplier(submode)
+    is_hunt_mode = submode in ("hunt_200x", "hunt_500x", "hunt_1000x")
     enrage_label = "Tự bật" if (enrage_1x if submode == "farm_1x" else enrage_200x) else "Tắt"
-    extra_info = f" | Bắn tối đa: {fire_cap:.1f}s" if submode == "hunt_200x" else ""
+    extra_info = f" | Bắn tối đa: {fire_cap:.1f}s" if is_hunt_mode else ""
     log_cb(
         f"Bắt đầu Auto Zobo [{mode_names.get(submode, submode)}] | "
         f"Đọc ảnh: {capture_mode.upper()} | Cuồng Nộ: {enrage_label}{extra_info}"
@@ -1106,7 +1196,7 @@ def run_zobo_loop(
             ):
                 elapsed_fire = now - state.fight_start_time
                 if elapsed_fire >= state.max_fire_sec:
-                    est_coins = estimate_zobo_coins_spent(elapsed_fire, state.use_enrage_200x)
+                    est_coins = estimate_zobo_coins_spent(elapsed_fire, state.use_enrage_200x, multiplier=hunt_mult)
                     log_cb(
                         f"Thoát Shaman sau {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) · Hết thời gian tối đa!"
                     )
@@ -1189,7 +1279,7 @@ def run_zobo_loop(
                 miss_limit = int(getattr(config, "ZOBO_MISSING_FRAMES_TO_EXIT", 2))
                 miss_sec = float(getattr(config, "ZOBO_SHAMAN_MISSING_EXIT_SEC", 0.75))
                 if state.missing_frames >= miss_limit and (now - state.missing_since) >= miss_sec:
-                    est_coins = estimate_zobo_coins_spent(elapsed_fire, state.use_enrage_200x)
+                    est_coins = estimate_zobo_coins_spent(elapsed_fire, state.use_enrage_200x, multiplier=hunt_mult)
                     log_cb(
                         f"Thoát Shaman sau {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) · Shaman chết / bị KS!"
                     )
@@ -1244,7 +1334,7 @@ def run_zobo_loop(
                 )
                 _sleep_check(0.25, stop_event)
 
-            elif action == "LOBBY_SWITCH_TO_1X":
+            elif action in ("LOBBY_SWITCH_TO_1X", "LOBBY_SWITCH_LEFT"):
                 arrow_pos = detect_lobby_arrow(frame, "left")
                 tap_x = arrow_pos[0] if arrow_pos is not None else float(getattr(config, "ZOBO_LOBBY_PREV_X", 0.130))
                 tap_y = arrow_pos[1] if arrow_pos is not None else float(getattr(config, "ZOBO_LOBBY_PREV_Y", 0.595))
@@ -1259,7 +1349,7 @@ def run_zobo_loop(
                 )
                 _sleep_check(float(getattr(config, "ZOBO_LOBBY_SWITCH_STEP_DELAY_SEC", 0.25)), stop_event)
 
-            elif action == "LOBBY_SWITCH_TO_200X":
+            elif action in ("LOBBY_SWITCH_TO_200X", "LOBBY_SWITCH_RIGHT"):
                 arrow_pos = detect_lobby_arrow(frame, "right")
                 tap_x = arrow_pos[0] if arrow_pos is not None else float(getattr(config, "ZOBO_LOBBY_NEXT_X", 0.860))
                 tap_y = arrow_pos[1] if arrow_pos is not None else float(getattr(config, "ZOBO_LOBBY_NEXT_Y", 0.595))
@@ -1311,7 +1401,7 @@ def run_zobo_loop(
                         vp,
                         ex_rel,
                         ey_rel,
-                        desc="Bật Cuồng Nộ (200×)",
+                        desc=f"Bật Cuồng Nộ ({hunt_mult}×)",
                         log_cb=log_cb,
                         fast=False,
                     )
@@ -1325,7 +1415,7 @@ def run_zobo_loop(
                     vp,
                     lx_rel,
                     ly_rel,
-                    desc="Bật Khóa Mục Tiêu (200×)",
+                    desc=f"Bật Khóa Mục Tiêu ({hunt_mult}×)",
                     log_cb=log_cb,
                     fast=False,
                 )
