@@ -103,16 +103,19 @@ FISHING_WIN32_BG_TOUCH_HOLD_RANGE: tuple = (0.045, 0.065)
 FISHING_WIN32_BG_JITTER_PX: int = 2
 FISHING_RENDER_CHILD_CLASSES: tuple = (
     "RenderWindow",
+    "BlueStacksApp",
     "BlueStacks Android PluginAndroid",
     "nemuwin",
     "subwin",
     "Qt5QWindowIcon",
     "Qt5152QWindowIcon",
+    "Qt5154QWindowIcon",
     "ScreenBoardClassWindow",
 )
 FISHING_RENDER_CHILD_TITLES: tuple = (
     "TheRender",
     "BlueStacks Android PluginAndroid",
+    "_ctl.Window",
     "HD-Player",
     "nemuwin",
     "subwin",

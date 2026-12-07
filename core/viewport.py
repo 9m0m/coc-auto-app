@@ -37,6 +37,8 @@ if _user32_bg is not None:
     _user32_bg.EnumChildWindows.argtypes = [wintypes.HWND, _WNDENUMPROC, wintypes.LPARAM]
     _user32_bg.EnumChildWindows.restype = wintypes.BOOL
 
+WM_ACTIVATE: int = 0x0006
+WA_ACTIVE: int = 1
 WM_MOUSEMOVE: int = 0x0200
 WM_LBUTTONDOWN: int = 0x0201
 WM_LBUTTONUP: int = 0x0202
@@ -454,7 +456,9 @@ def find_render_child_hwnd(
                     break
             for idx, p_title in enumerate(pref_titles):
                 if p_title == title_lower or p_title in title_lower:
-                    score = max(score, 180 - idx * 10)
+                    # Ưu tiên tiêu đề render đặc thù (BlueStacks Android PluginAndroid / _ctl.Window / TheRender)
+                    # cao hơn class Qt chung chung của khung ngoài
+                    score = max(score, 220 - idx * 10)
                     break
 
             if exp_w > 0 and exp_h > 0:
@@ -537,6 +541,12 @@ def post_background_click(
     cx, cy = client_coords
     lparam = _make_lparam(cx, cy)
 
+    # Đánh thức bộ nhận input của giả lập (nhất là BlueStacks 5 khi mất focus) mà không cướp chuột/cửa sổ
+    ctypes.set_last_error(0)
+    _user32_bg.PostMessageW(target_hwnd, WM_ACTIVATE, WA_ACTIVE, 0)
+    if target_hwnd != parent_hwnd:
+        _user32_bg.PostMessageW(parent_hwnd, WM_ACTIVATE, WA_ACTIVE, 0)
+
     ctypes.set_last_error(0)
     _user32_bg.PostMessageW(target_hwnd, WM_MOUSEMOVE, 0, lparam)
 
@@ -607,6 +617,12 @@ def post_background_hold(
 
     cx, cy = client_coords
     lparam = _make_lparam(cx, cy)
+
+    # Đánh thức bộ nhận input của giả lập (nhất là BlueStacks 5 khi mất focus) mà không cướp chuột/cửa sổ
+    ctypes.set_last_error(0)
+    _user32_bg.PostMessageW(target_hwnd, WM_ACTIVATE, WA_ACTIVE, 0)
+    if target_hwnd != parent_hwnd:
+        _user32_bg.PostMessageW(parent_hwnd, WM_ACTIVATE, WA_ACTIVE, 0)
 
     ctypes.set_last_error(0)
     _user32_bg.PostMessageW(target_hwnd, WM_MOUSEMOVE, 0, lparam)
