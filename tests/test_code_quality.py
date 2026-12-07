@@ -836,6 +836,69 @@ class TestCodeQuality(unittest.TestCase):
             self.assertFalse(ok_fail)
         self.assertEqual(len([m for m in logs if "ERROR_ACCESS_DENIED" in m]), 1)
 
+    def test_rally_and_adventure_win32_bg_dispatch(self):
+        """Kiểm tra Rally và Phiêu Lưu định tuyến tap/swipe sang Win32 Ngầm khi chạy MSS."""
+        from unittest import mock
+        from modules import rally, adventure
+
+        vp = (100, 100, 400, 720)
+        try:
+            rally._win32_bg_enabled = True
+            rally._win32_get_hwnd = lambda: 77777
+            rally._win32_uipi_warned = False
+            with mock.patch.object(rally, "post_background_click", return_value=(True, 0)) as m_rc, \
+                 mock.patch.object(rally, "post_background_swipe", return_value=(True, 0)) as m_rs:
+                rally._adb_tap(None, vp, 250, 400, "Test Rally")
+                rally._adb_swipe(None, vp, 250, 500, 250, 300, duration_ms=600)
+                self.assertEqual(m_rc.call_count, 1)
+                self.assertEqual(m_rs.call_count, 1)
+        finally:
+            rally._win32_bg_enabled = False
+            rally._win32_get_hwnd = None
+
+        try:
+            adventure._win32_bg_enabled = True
+            adventure._win32_get_hwnd = lambda: 88888
+            adventure._win32_uipi_warned = False
+            with mock.patch.object(adventure, "post_background_click", return_value=(True, 0)) as m_ac, \
+                 mock.patch.object(adventure, "post_background_swipe", return_value=(True, 0)) as m_as:
+                adventure._adb_tap(None, vp, 250, 400, "Test Adventure")
+                adventure._adb_swipe(None, vp, 220, 380, 220, 260, duration_ms=450)
+                self.assertEqual(m_ac.call_count, 1)
+                self.assertEqual(m_as.call_count, 1)
+        finally:
+            adventure._win32_bg_enabled = False
+            adventure._win32_get_hwnd = None
+
+    def test_zobo_full_hitflash_detection(self):
+        """Kiểm tra detect_shaman_full(allow_hitflash=True) bắt lại được Shaman đang nháy đỏ toàn sân."""
+        import cv2
+        from modules import zobo
+
+        tpls = assets.get_zobo_templates()
+        mask_tpl = tpls["shaman_mask"]
+        frame = np.full((720, 400, 3), (180, 180, 180), dtype=np.uint8)
+        # Đặt Shaman nháy đỏ rực (kênh B/G bị phẳng đỏ chói nên Detector B trượt, chỉ còn chi tiết ở kênh R)
+        vp_s = zobo._zobo_vp_scale(400)
+        sc = 0.58 * vp_s
+        tw = max(5, int(mask_tpl.shape[1] * sc))
+        th = max(5, int(mask_tpl.shape[0] * sc))
+        gray_m = cv2.resize(cv2.cvtColor(mask_tpl, cv2.COLOR_BGR2GRAY), (tw, th))
+        y0, x0 = 320, 180
+        # Tạo vùng nháy đỏ bão hòa cao: kênh B/G có nhiễu ngược nhẹ để giảm điểm BGR sprite < 0.58,
+        # còn kênh R giữ hình mặt nạ để Detector C (full_hitflash) bắt chính xác
+        frame[y0:y0 + th, x0:x0 + tw, 0] = np.clip(45 - (gray_m // 8), 5, 45).astype(np.uint8)
+        frame[y0:y0 + th, x0:x0 + tw, 1] = np.clip(45 - (gray_m // 8), 5, 45).astype(np.uint8)
+        frame[y0:y0 + th, x0:x0 + tw, 2] = np.clip(gray_m.astype(np.int32) + 35, 140, 255).astype(np.uint8)
+
+        # allow_hitflash=False không được bắt nhầm lúc quét phòng mới, allow_hitflash=True trong FIGHTING phải bắt được
+        res_scan = zobo.detect_shaman_full(frame, tpls, allow_hitflash=False)
+        res_fight = zobo.detect_shaman_full(frame, tpls, allow_hitflash=True)
+        self.assertTrue(res_fight.found, "Phải bắt lại được Shaman đang nháy đỏ toàn sân khi allow_hitflash=True")
+        self.assertIn(res_fight.source, ("full_hitflash", "sprite"))
+        if not res_scan.found:
+            self.assertEqual(res_fight.source, "full_hitflash")
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestCodeQuality)

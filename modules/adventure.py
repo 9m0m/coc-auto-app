@@ -15,7 +15,12 @@ import numpy as np
 
 import config
 import assets
-from core.viewport import screen_to_android
+from core.viewport import (
+    screen_to_android,
+    post_background_click,
+    post_background_swipe,
+    ERROR_ACCESS_DENIED,
+)
 from core.vision import safe_grab, create_capture_session, make_adb_viewport_getter
 from core.adb_manager import ADBManager
 
@@ -24,6 +29,9 @@ logger = logging.getLogger(__name__)
 _templates: Optional[Dict[str, np.ndarray]] = None
 _digit_templates: Optional[Dict[str, np.ndarray]] = None
 _grade_s_template: Optional[np.ndarray] = None
+_win32_bg_enabled: bool = False
+_win32_get_hwnd: Optional[Callable[[], Optional[int]]] = None
+_win32_uipi_warned: bool = False
 
 
 @dataclass
@@ -127,13 +135,26 @@ def _adb_tap(
     desc: str = "",
     log_cb: Optional[Callable[[str], None]] = None,
 ) -> None:
-    """Chuyển tọa độ viewport sang Android và gửi lệnh ADB tap."""
+    """Chạm ngầm qua Win32 PostMessageW (MSS) hoặc ADB Tap (chạy ngầm)."""
+    global _win32_uipi_warned
+    if _win32_bg_enabled and _win32_get_hwnd is not None:
+        hwnd = _win32_get_hwnd()
+        if hwnd:
+            jitter = int(getattr(config, "FISHING_WIN32_BG_JITTER_PX", 2))
+            ok, err_code = post_background_click(
+                hwnd, int(win_x), int(win_y), hold_sec=0.045, jitter_px=jitter, expected_vp=vp
+            )
+            if ok:
+                return
+            if err_code == ERROR_ACCESS_DENIED and not _win32_uipi_warned and log_cb is not None:
+                _win32_uipi_warned = True
+                log_cb("Windows chặn click ngầm (ERROR_ACCESS_DENIED). Mở tool bằng Run as Administrator cùng quyền giả lập.")
+            return
+
     if adb is None or not adb.active_serial:
         return
     screen_sz = adb.screen_size if adb.screen_size is not None else (720, 1280)
     ax, ay = screen_to_android(int(win_x), int(win_y), vp, screen_sz)
-    if desc and log_cb is not None:
-        log_cb(f"-> {desc} (Android: {ax}, {ay})")
     adb.tap(ax, ay)
 
 
@@ -146,7 +167,21 @@ def _adb_swipe(
     win_y2: int,
     duration_ms: int,
 ) -> None:
-    """Chuyển tọa độ viewport sang Android và gửi lệnh ADB swipe."""
+    """Vuốt ngầm qua Win32 PostMessageW (MSS) hoặc ADB Swipe (chạy ngầm)."""
+    if _win32_bg_enabled and _win32_get_hwnd is not None:
+        hwnd = _win32_get_hwnd()
+        if hwnd:
+            post_background_swipe(
+                hwnd,
+                int(win_x1),
+                int(win_y1),
+                int(win_x2),
+                int(win_y2),
+                duration_ms=int(duration_ms),
+                expected_vp=vp,
+            )
+            return
+
     if adb is None or not adb.active_serial:
         return
     screen_sz = adb.screen_size if adb.screen_size is not None else (720, 1280)
@@ -661,39 +696,6 @@ def parse_multiplier(vp_img: np.ndarray, is_lobby: bool = False) -> Optional[int
     val = int("".join(chars))
     valid_mults = tuple(getattr(config, "PHIEULUU_VALID_MULTIPLIERS", (1, 2, 5, 10, 20, 50, 100, 200, 500)))
     return val if val in valid_mults else None
-
-
-def parse_torch_level(vp_img: np.ndarray) -> Optional[int]:
-    """Đọc cấp Đuốc (Lv.1..Lv.5) ở góc dưới bên phải màn LOBBY hoặc IN_DUNGEON."""
-    if vp_img is None or vp_img.size == 0:
-        return None
-    vh, _ = vp_img.shape[:2]
-    roi_rel = getattr(config, "PHIEULUU_TORCH_LV_ROI_REL", (0.760, 0.860, 0.970, 0.935))
-    sub, _, _ = _crop_rel(vp_img, roi_rel)
-    if sub is None or sub.size == 0:
-        return None
-
-    hsv = cv2.cvtColor(sub, cv2.COLOR_BGR2HSV)
-    gray = cv2.cvtColor(sub, cv2.COLOR_BGR2GRAY)
-    mask_w = ((hsv[:, :, 1] < 85) & (hsv[:, :, 2] > 200)).astype(np.uint8) * 255
-    num, _, stats, _ = cv2.connectedComponentsWithStats(mask_w)
-
-    min_h = max(6, int(vh * 0.008))
-    comps: List[Tuple[int, int, int, int]] = []
-    for i in range(1, num):
-        bx, by, bw_c, bh_c, _ = [int(v) for v in stats[i]]
-        if bh_c >= min_h and bw_c >= 3:
-            comps.append((bx, by, bw_c, bh_c))
-    if not comps:
-        return None
-
-    comps.sort(key=lambda c: c[0])
-    bx, by, bw_c, bh_c = comps[-1]
-    ch, sc = _classify_glyph(gray[by:by + bh_c, bx:bx + bw_c], allowed_chars=("1", "2", "3", "4", "5"))
-    min_score = float(getattr(config, "PHIEULUU_DIGIT_MATCH_THRESHOLD", 0.48))
-    if sc >= min_score and ch in ("1", "2", "3", "4", "5"):
-        return int(ch)
-    return None
 
 
 def _merge_winrate_boxes(raw_boxes: List[List[int]]) -> List[List[int]]:
@@ -1664,18 +1666,24 @@ def run_adventure_loop(
     capture_mode: str = "mss",
     strategy: Optional[str] = None,
     torch_bonus_override: Optional[int] = None,
+    get_hwnd_func: Optional[Callable[[], Optional[int]]] = None,
 ) -> None:
-    """Vòng lặp chính của Auto Phiêu Lưu Thông Minh (hỗ trợ 'mss' và 'adb' chạy ngầm)."""
+    """Vòng lặp chính của Auto Phiêu Lưu Thông Minh (MSS + Win32 Ngầm hoặc ADB chạy ngầm)."""
+    global _win32_bg_enabled, _win32_get_hwnd, _win32_uipi_warned
     active_strategy = strategy if strategy in getattr(config, "PHIEULUU_STRATEGIES", ()) else getattr(
         config, "PHIEULUU_DEFAULT_STRATEGY", "silver_ev"
     )
-    cap_desc = "Chạy ngầm ADB" if capture_mode == "adb" else "Hiển thị MSS"
+    _win32_bg_enabled = (capture_mode == "mss" and get_hwnd_func is not None)
+    _win32_get_hwnd = get_hwnd_func if _win32_bg_enabled else None
+    _win32_uipi_warned = False
+
+    cap_desc = "Chạy ngầm ADB" if capture_mode == "adb" else ("MSS + Win32 Ngầm" if _win32_bg_enabled else "MSS")
     torch_bonus_fixed = (
         int(torch_bonus_override)
         if torch_bonus_override is not None
         else int(getattr(config, "PHIEULUU_DEFAULT_TORCH_BONUS", 0))
     )
-    log_cb(f"Khởi động Auto Phiêu Lưu ({cap_desc} · Chiến lược: {active_strategy} · Đuốc: +{torch_bonus_fixed})...")
+    log_cb(f"Bắt đầu Phiêu Lưu ({cap_desc} | {active_strategy} | Đuốc +{torch_bonus_fixed})")
 
     sct = create_capture_session(adb, capture_mode)
     active_get_vp = make_adb_viewport_getter(sct, adb) if capture_mode == "adb" else get_vp_func
@@ -1688,240 +1696,239 @@ def run_adventure_loop(
     last_known_state_time = time.time()
     same_state_count = 0
 
-    while not stop_event.is_set():
-        vp = active_get_vp()
-        if not vp:
-            log_cb("Chờ phát hiện cửa sổ game...")
-            if _sleep(1.0, stop_event):
-                break
-            continue
+    try:
+        while not stop_event.is_set():
+            vp = active_get_vp()
+            if not vp:
+                log_cb("Đang chờ cửa sổ game...")
+                if _sleep(1.0, stop_event):
+                    break
+                continue
 
-        gw_l, gw_t, gw_w, gw_h = vp
-        vp_img = safe_grab(sct, {"left": gw_l, "top": gw_t, "width": gw_w, "height": gw_h})
-        if vp_img is None or vp_img.size == 0:
-            _sleep(0.3, stop_event)
-            continue
+            gw_l, gw_t, gw_w, gw_h = vp
+            vp_img = safe_grab(sct, {"left": gw_l, "top": gw_t, "width": gw_w, "height": gw_h})
+            if vp_img is None or vp_img.size == 0:
+                _sleep(0.3, stop_event)
+                continue
 
-        state, _, center_pt = classify_screen_flex(vp_img)
-        now = time.time()
+            state, _, center_pt = classify_screen_flex(vp_img)
+            now = time.time()
 
-        if state != "UNKNOWN":
-            last_known_state_time = now
-            if state == last_known_state:
-                same_state_count += 1
+            if state != "UNKNOWN":
+                last_known_state_time = now
+                if state == last_known_state:
+                    same_state_count += 1
+                else:
+                    same_state_count = 1
+                    last_known_state = state
             else:
-                same_state_count = 1
-                last_known_state = state
-        else:
-            same_state_count = 0
+                same_state_count = 0
 
-        if state == "LOBBY":
-            run_state.reset_run()
-            detected_mult = parse_multiplier(vp_img, is_lobby=True)
-            if detected_mult is not None:
-                run_state.multiplier = detected_mult
+            if state == "LOBBY":
+                run_state.reset_run()
+                detected_mult = parse_multiplier(vp_img, is_lobby=True)
+                if detected_mult is not None:
+                    run_state.multiplier = detected_mult
 
-            cx = gw_l + (center_pt[0] if center_pt is not None else int(gw_w * config.PHIEULUU_START_REL_X))
-            cy = gw_t + (center_pt[1] if center_pt is not None else int(gw_h * config.PHIEULUU_START_REL_Y))
-            runs_count += 1
-            log_cb(f"Sảnh chính (Lượt #{runs_count} · {run_state.multiplier}x · Đuốc +{torch_bonus_fixed}): Bắt đầu!")
-            _adb_tap(adb, vp, cx, cy, "Bắt Đầu", log_cb)
-            _sleep(config.PHIEULUU_DELAY_AFTER_START, stop_event)
-            continue
+                cx = gw_l + (center_pt[0] if center_pt is not None else int(gw_w * config.PHIEULUU_START_REL_X))
+                cy = gw_t + (center_pt[1] if center_pt is not None else int(gw_h * config.PHIEULUU_START_REL_Y))
+                runs_count += 1
+                log_cb(f"Lượt #{runs_count} ({run_state.multiplier}x) -> Bắt đầu")
+                _adb_tap(adb, vp, cx, cy, "Bắt Đầu", log_cb)
+                _sleep(config.PHIEULUU_DELAY_AFTER_START, stop_event)
+                continue
 
-        elif state == "IN_DUNGEON":
-            parsed_st = parse_stage_number(vp_img)
-            if parsed_st is not None:
-                run_state.stage = parsed_st
-            parsed_mult = parse_multiplier(vp_img, is_lobby=False)
-            if parsed_mult is not None:
-                run_state.multiplier = parsed_mult
+            elif state == "IN_DUNGEON":
+                parsed_st = parse_stage_number(vp_img)
+                if parsed_st is not None:
+                    run_state.stage = parsed_st
+                parsed_mult = parse_multiplier(vp_img, is_lobby=False)
+                if parsed_mult is not None:
+                    run_state.multiplier = parsed_mult
 
-            max_retries = getattr(config, "PHIEULUU_SAME_STATE_MAX_RETRIES", 6)
-            if same_state_count > max_retries:
-                log_cb(f"[Cảnh báo] Bấm 'Tiến Lên' {same_state_count} lần liên tiếp mà chưa đổi cảnh.")
-                log_cb("[Chống kẹt] Có thể ĐÃ HẾT ĐUỐC hoặc lag -> Chạm nhẹ điểm an toàn...")
+                max_retries = getattr(config, "PHIEULUU_SAME_STATE_MAX_RETRIES", 6)
+                if same_state_count > max_retries:
+                    log_cb("Bấm Tiến Lên không đổi cảnh (có thể hết đuốc), chạm điểm an toàn")
+                    cx = int(gw_l + gw_w * config.PHIEULUU_DISMISS_REL_X)
+                    cy = int(gw_t + gw_h * config.PHIEULUU_DISMISS_REL_Y)
+                    _adb_tap(adb, vp, cx, cy, "Chạm an toàn", log_cb)
+                    same_state_count = 0
+                    _sleep(1.0, stop_event)
+                    continue
+
+                cx = gw_l + (center_pt[0] if center_pt is not None else int(gw_w * config.PHIEULUU_ADVANCE_REL_X))
+                cy = gw_t + (center_pt[1] if center_pt is not None else int(gw_h * config.PHIEULUU_ADVANCE_REL_Y))
+                advances_count += 1
+                log_cb(f"Chặng {run_state.stage} ({run_state.multiplier}x) -> Tiến lên")
+                _adb_tap(adb, vp, cx, cy, "Tiến Lên", log_cb)
+                run_state.stage += 1
+                _sleep(config.PHIEULUU_DELAY_AFTER_ADVANCE, stop_event)
+                continue
+
+            elif state == "POPUP_RELIC":
+                detected_buff = detect_active_buff_from_popup(vp_img)
+                if detected_buff is not None:
+                    run_state.active_buff = detected_buff
+                    log_cb(f"Nhận Buff: {detected_buff}")
+                else:
+                    if run_state.active_buff in ("golden_touch", "rule_of_threes"):
+                        run_state.active_buff = None
+                    run_state.bag_dirty = True
+                    relics_count += 1
+                    log_cb(f"Nhặt cổ vật #{relics_count}")
+
+                if _sleep(config.PHIEULUU_DELAY_POPUP_TIMING, stop_event):
+                    break
                 cx = int(gw_l + gw_w * config.PHIEULUU_DISMISS_REL_X)
                 cy = int(gw_t + gw_h * config.PHIEULUU_DISMISS_REL_Y)
-                _adb_tap(adb, vp, cx, cy, "Chạm an toàn", log_cb)
-                same_state_count = 0
+                _adb_tap(adb, vp, cx, cy, "Đóng popup", log_cb)
+                _sleep(config.PHIEULUU_DELAY_AFTER_DISMISS, stop_event)
+                continue
+
+            elif state == "MONSTER":
+                parsed_st = parse_stage_number(vp_img)
+                if parsed_st is not None:
+                    run_state.stage = parsed_st
+                parsed_mult = parse_multiplier(vp_img, is_lobby=False)
+                if parsed_mult is not None:
+                    run_state.multiplier = parsed_mult
+
+                torch_bonus = torch_bonus_fixed
+
+                if active_strategy == "always_fight":
+                    decision = decide_zobo_action(
+                        active_strategy, run_state.stage, torch_bonus, run_state.multiplier, None, None, run_state.active_buff
+                    )
+                elif run_state.active_buff in ("golden_touch", "rule_of_threes") and getattr(config, "PHIEULUU_BUFF_ALWAYS_FIGHT", True):
+                    decision = decide_zobo_action(
+                        active_strategy, run_state.stage, torch_bonus, run_state.multiplier, None, None, run_state.active_buff
+                    )
+                else:
+                    win_prob, _ = parse_zobo_winrate_with_info(vp_img)
+                    if win_prob is None:
+                        if _sleep(float(getattr(config, "PHIEULUU_DELAY_AFTER_MONSTER_SETTLE", 0.35)), stop_event):
+                            break
+                        vp_retry = _grab_vp_frame(sct, vp)
+                        if vp_retry is not None and vp_retry.size > 0:
+                            vp_img = vp_retry
+                            win_prob, _ = parse_zobo_winrate_with_info(vp_img)
+
+                    bag_summary = scan_backpack_with_scroll(
+                        adb, sct, vp, vp_img, run_state.multiplier, stop_event, log_cb=log_cb
+                    )
+                    if bag_summary is not None:
+                        if bag_summary.is_top_clipped and run_state.cached_backpack_slots and not run_state.bag_dirty:
+                            merged_slots, hidden_cnt = merge_clipped_backpack(
+                                run_state.cached_backpack_slots, bag_summary.slots
+                            )
+                            if hidden_cnt > 0:
+                                bag_summary = _build_backpack_summary(
+                                    merged_slots,
+                                    is_top_clipped=True,
+                                    merged_from_cache=True,
+                                    hidden_top_count=hidden_cnt,
+                                )
+                        if not bag_summary.is_top_clipped or bag_summary.merged_from_cache:
+                            run_state.cached_backpack_slots = list(bag_summary.slots)
+                            run_state.last_known_item_count = bag_summary.item_count
+                            run_state.bag_dirty = False
+                        else:
+                            run_state.last_known_item_count = max(run_state.last_known_item_count, bag_summary.item_count)
+
+                    decision = decide_zobo_action(
+                        strategy=active_strategy,
+                        stage=run_state.stage,
+                        torch_bonus=torch_bonus,
+                        multiplier=run_state.multiplier,
+                        win_prob=win_prob,
+                        backpack=bag_summary,
+                        active_buff=run_state.active_buff,
+                    )
+                    win_txt = f"{win_prob * 100:.0f}%" if win_prob is not None else "?"
+                    if bag_summary is not None:
+                        bag_txt = (
+                            f"{bag_summary.item_count} món "
+                            f"({bag_summary.total_silver / 1000.0:.1f}K, S: {'Có' if bag_summary.has_s_grade else 'Không'})"
+                        )
+                    else:
+                        bag_txt = "không đọc được"
+                    act_txt = "Đánh" if decision.action == "FIGHT" else "Rút lui"
+                    log_cb(
+                        f"Chặng {run_state.stage} ({run_state.multiplier}x) | Thắng {win_txt} | Balo {bag_txt} -> {act_txt}"
+                    )
+
+                _tap_monster_action(adb, vp, vp_img, decision.action, center_pt, log_cb)
+                if decision.action == "FIGHT":
+                    run_state.bag_dirty = True
+                    if run_state.active_buff in ("golden_touch", "rule_of_threes"):
+                        run_state.active_buff = None
+                    _sleep(config.PHIEULUU_DELAY_AFTER_FIGHT, stop_event)
+                else:
+                    _sleep(float(getattr(config, "PHIEULUU_DELAY_AFTER_FLEE", 1.60)), stop_event)
+                continue
+
+            elif state == "SETTLEMENT":
+                run_state.reset_run()
+                cx = gw_l + (center_pt[0] if center_pt is not None else int(gw_w * config.PHIEULUU_SETTLE_REL_X))
+                cy = gw_t + (center_pt[1] if center_pt is not None else int(gw_h * config.PHIEULUU_SETTLE_REL_Y))
+                log_cb("Xong lượt -> Chấp nhận về sảnh")
+                _adb_tap(adb, vp, cx, cy, "Chấp Nhận", log_cb)
+                _sleep(config.PHIEULUU_DELAY_AFTER_RESET, stop_event)
+                continue
+
+            elif state == "REWARD_EGG":
+                cx = gw_l + (center_pt[0] if center_pt is not None else int(gw_w * config.PHIEULUU_UNBOX_REL_X))
+                cy = gw_t + (center_pt[1] if center_pt is not None else int(gw_h * config.PHIEULUU_UNBOX_REL_Y))
+                log_cb("Mở quà mốc")
+                _adb_tap(adb, vp, cx, cy, "Mở Tất Cả", log_cb)
+                _sleep(config.PHIEULUU_DELAY_AFTER_UNBOX, stop_event)
+                continue
+
+            elif state == "REWARD_OK":
+                cx = gw_l + (center_pt[0] if center_pt is not None else int(gw_w * config.PHIEULUU_OK_REL_X))
+                cy = gw_t + (center_pt[1] if center_pt is not None else int(gw_h * config.PHIEULUU_OK_REL_Y))
+                log_cb("Đóng bảng thưởng (OK)")
+                _adb_tap(adb, vp, cx, cy, "Bấm OK", log_cb)
+                _sleep(config.PHIEULUU_DELAY_AFTER_OK, stop_event)
+                continue
+
+            elif state == "REWARD_CONFIRM":
+                cx = gw_l + (center_pt[0] if center_pt is not None else int(gw_w * getattr(config, "PHIEULUU_CONFIRM_REL_X", 0.500)))
+                cy = gw_t + (center_pt[1] if center_pt is not None else int(gw_h * getattr(config, "PHIEULUU_CONFIRM_REL_Y", 0.897)))
+                log_cb("Nhận thưởng Pet (Xác nhận)")
+                _adb_tap(adb, vp, cx, cy, "Xác Nhận", log_cb)
+                _sleep(getattr(config, "PHIEULUU_DELAY_AFTER_CONFIRM", 1.30), stop_event)
+                continue
+
+            elif state == "PAUSE_MENU":
+                cx = gw_l + (center_pt[0] if center_pt is not None else int(gw_w * 0.47))
+                cy = gw_t + (center_pt[1] if center_pt is not None else int(gw_h * 0.83))
+                log_cb("Đang tạm dừng -> Tiếp tục")
+                _adb_tap(adb, vp, cx, cy, "Tiếp Tục", log_cb)
                 _sleep(1.0, stop_event)
                 continue
 
-            cx = gw_l + (center_pt[0] if center_pt is not None else int(gw_w * config.PHIEULUU_ADVANCE_REL_X))
-            cy = gw_t + (center_pt[1] if center_pt is not None else int(gw_h * config.PHIEULUU_ADVANCE_REL_Y))
-            advances_count += 1
-            log_cb(f"Chặng {run_state.stage} ({run_state.multiplier}x): Bấm 'Tiến Lên' (Bước {advances_count})")
-            _adb_tap(adb, vp, cx, cy, "Tiến Lên", log_cb)
-            run_state.stage += 1
-            _sleep(config.PHIEULUU_DELAY_AFTER_ADVANCE, stop_event)
-            continue
-
-        elif state == "POPUP_RELIC":
-            detected_buff = detect_active_buff_from_popup(vp_img)
-            if detected_buff is not None:
-                run_state.active_buff = detected_buff
-                log_cb(f"Nhận Buff: {detected_buff}!")
             else:
-                if run_state.active_buff in ("golden_touch", "rule_of_threes"):
-                    run_state.active_buff = None
-                run_state.bag_dirty = True
-                relics_count += 1
-                log_cb(f"Nhận Cổ vật #{relics_count} -> Chờ timing hoạt ảnh...")
+                now = time.time()
+                if state != last_known_state:
+                    last_known_state = state
+                    last_known_state_time = now
 
-            if _sleep(config.PHIEULUU_DELAY_POPUP_TIMING, stop_event):
-                break
-            cx = int(gw_l + gw_w * config.PHIEULUU_DISMISS_REL_X)
-            cy = int(gw_t + gw_h * config.PHIEULUU_DISMISS_REL_Y)
-            _adb_tap(adb, vp, cx, cy, "Đóng Popup bảo vật", log_cb)
-            _sleep(config.PHIEULUU_DELAY_AFTER_DISMISS, stop_event)
-            continue
+                unknown_duration = now - last_known_state_time
+                if unknown_duration >= getattr(config, "PHIEULUU_WATCHDOG_UNKNOWN_TIMEOUT", 3.5):
+                    log_cb("Màn hình đứng yên > 3.5s -> chạm điểm an toàn")
+                    cx = int(gw_l + gw_w * config.PHIEULUU_DISMISS_REL_X)
+                    cy = int(gw_t + gw_h * config.PHIEULUU_DISMISS_REL_Y)
+                    _adb_tap(adb, vp, cx, cy, "Chạm an toàn", log_cb)
+                    last_known_state_time = now - 1.5
 
-        elif state == "MONSTER":
-            parsed_st = parse_stage_number(vp_img)
-            if parsed_st is not None:
-                run_state.stage = parsed_st
-            parsed_mult = parse_multiplier(vp_img, is_lobby=False)
-            if parsed_mult is not None:
-                run_state.multiplier = parsed_mult
-
-            torch_bonus = torch_bonus_fixed
-
-            if active_strategy == "always_fight":
-                decision = decide_zobo_action(
-                    active_strategy, run_state.stage, torch_bonus, run_state.multiplier, None, None, run_state.active_buff
-                )
-            elif run_state.active_buff in ("golden_touch", "rule_of_threes") and getattr(config, "PHIEULUU_BUFF_ALWAYS_FIGHT", True):
-                decision = decide_zobo_action(
-                    active_strategy, run_state.stage, torch_bonus, run_state.multiplier, None, None, run_state.active_buff
-                )
-            else:
-                win_prob, wr_info = parse_zobo_winrate_with_info(vp_img)
-                if win_prob is None:
-                    if _sleep(float(getattr(config, "PHIEULUU_DELAY_AFTER_MONSTER_SETTLE", 0.35)), stop_event):
-                        break
-                    vp_retry = _grab_vp_frame(sct, vp)
-                    if vp_retry is not None and vp_retry.size > 0:
-                        vp_img = vp_retry
-                        win_prob, wr_info = parse_zobo_winrate_with_info(vp_img)
-
-                bag_summary = scan_backpack_with_scroll(
-                    adb, sct, vp, vp_img, run_state.multiplier, stop_event, log_cb=log_cb
-                )
-                if bag_summary is not None:
-                    if bag_summary.is_top_clipped and run_state.cached_backpack_slots and not run_state.bag_dirty:
-                        merged_slots, hidden_cnt = merge_clipped_backpack(
-                            run_state.cached_backpack_slots, bag_summary.slots
-                        )
-                        if hidden_cnt > 0:
-                            bag_summary = _build_backpack_summary(
-                                merged_slots,
-                                is_top_clipped=True,
-                                merged_from_cache=True,
-                                hidden_top_count=hidden_cnt,
-                            )
-                    if not bag_summary.is_top_clipped or bag_summary.merged_from_cache:
-                        run_state.cached_backpack_slots = list(bag_summary.slots)
-                        run_state.last_known_item_count = bag_summary.item_count
-                        run_state.bag_dirty = False
-                    else:
-                        run_state.last_known_item_count = max(run_state.last_known_item_count, bag_summary.item_count)
-
-                decision = decide_zobo_action(
-                    strategy=active_strategy,
-                    stage=run_state.stage,
-                    torch_bonus=torch_bonus,
-                    multiplier=run_state.multiplier,
-                    win_prob=win_prob,
-                    backpack=bag_summary,
-                    active_buff=run_state.active_buff,
-                )
-                win_txt = f"{win_prob * 100:.0f}%" if win_prob is not None else f"? [{wr_info}]"
-                if bag_summary is not None:
-                    vals = getattr(bag_summary, "slot_values", [])
-                    vals_txt = f" [{', '.join(str(v) for v in vals)}]" if vals and len(vals) <= 24 else ""
-                    fb_txt = f", fb:{bag_summary.fallback_count}" if bag_summary.fallback_count > 0 else ""
-                    clip_txt = ""
-                    if bag_summary.merged_from_cache:
-                        clip_txt = f", +{bag_summary.hidden_top_count} che đỉnh"
-                    elif bag_summary.is_top_clipped:
-                        clip_txt = ", chạm trần-có thể còn món trên đỉnh"
-                    bag_txt = (
-                        f"{bag_summary.item_count} món "
-                        f"({bag_summary.total_silver:,.0f} bạc{vals_txt}, S: {'Có' if bag_summary.has_s_grade else 'Không'}{fb_txt}{clip_txt})"
-                    )
-                else:
-                    bag_txt = "Lỗi đọc Balo"
-                log_cb(
-                    f"[Zobo Chặng {run_state.stage} (Eff {decision.effective_stage}) · {run_state.multiplier}x] "
-                    f"Thắng: {win_txt} | Balo: {bag_txt} | {decision.reason} -> {decision.action}"
-                )
-
-            _tap_monster_action(adb, vp, vp_img, decision.action, center_pt, log_cb)
-            if decision.action == "FIGHT":
-                run_state.bag_dirty = True
-                if run_state.active_buff in ("golden_touch", "rule_of_threes"):
-                    run_state.active_buff = None
-                _sleep(config.PHIEULUU_DELAY_AFTER_FIGHT, stop_event)
-            else:
-                _sleep(float(getattr(config, "PHIEULUU_DELAY_AFTER_FLEE", 1.60)), stop_event)
-            continue
-
-        elif state == "SETTLEMENT":
-            run_state.reset_run()
-            cx = gw_l + (center_pt[0] if center_pt is not None else int(gw_w * config.PHIEULUU_SETTLE_REL_X))
-            cy = gw_t + (center_pt[1] if center_pt is not None else int(gw_h * config.PHIEULUU_SETTLE_REL_Y))
-            log_cb("Kết toán lượt chơi -> Bấm 'Chấp Nhận / Accept' và reset về Sảnh...")
-            _adb_tap(adb, vp, cx, cy, "Chấp Nhận", log_cb)
-            _sleep(config.PHIEULUU_DELAY_AFTER_RESET, stop_event)
-            continue
-
-        elif state == "REWARD_EGG":
-            cx = gw_l + (center_pt[0] if center_pt is not None else int(gw_w * config.PHIEULUU_UNBOX_REL_X))
-            cy = gw_t + (center_pt[1] if center_pt is not None else int(gw_h * config.PHIEULUU_UNBOX_REL_Y))
-            log_cb("Quà mốc -> Bấm 'Mở Tất Cả'...")
-            _adb_tap(adb, vp, cx, cy, "Mở Tất Cả", log_cb)
-            _sleep(config.PHIEULUU_DELAY_AFTER_UNBOX, stop_event)
-            continue
-
-        elif state == "REWARD_OK":
-            cx = gw_l + (center_pt[0] if center_pt is not None else int(gw_w * config.PHIEULUU_OK_REL_X))
-            cy = gw_t + (center_pt[1] if center_pt is not None else int(gw_h * config.PHIEULUU_OK_REL_Y))
-            log_cb("Bảng thưởng -> Bấm 'OK'")
-            _adb_tap(adb, vp, cx, cy, "Bấm OK", log_cb)
-            _sleep(config.PHIEULUU_DELAY_AFTER_OK, stop_event)
-            continue
-
-        elif state == "REWARD_CONFIRM":
-            cx = gw_l + (center_pt[0] if center_pt is not None else int(gw_w * getattr(config, "PHIEULUU_CONFIRM_REL_X", 0.500)))
-            cy = gw_t + (center_pt[1] if center_pt is not None else int(gw_h * getattr(config, "PHIEULUU_CONFIRM_REL_Y", 0.897)))
-            log_cb("Bảng thưởng Pet -> Bấm 'Xác Nhận'")
-            _adb_tap(adb, vp, cx, cy, "Xác Nhận", log_cb)
-            _sleep(getattr(config, "PHIEULUU_DELAY_AFTER_CONFIRM", 1.30), stop_event)
-            continue
-
-        elif state == "PAUSE_MENU":
-            cx = gw_l + (center_pt[0] if center_pt is not None else int(gw_w * 0.47))
-            cy = gw_t + (center_pt[1] if center_pt is not None else int(gw_h * 0.83))
-            log_cb("Bảng tạm dừng -> Bấm 'Tiếp Tục'")
-            _adb_tap(adb, vp, cx, cy, "Tiếp Tục", log_cb)
-            _sleep(1.0, stop_event)
-            continue
-
-        else:
-            now = time.time()
-            if state != last_known_state:
-                last_known_state = state
-                last_known_state_time = now
-
-            unknown_duration = now - last_known_state_time
-            if unknown_duration >= getattr(config, "PHIEULUU_WATCHDOG_UNKNOWN_TIMEOUT", 3.5):
-                log_cb(f"[Chống treo] Đợi hoạt ảnh quá {unknown_duration:.1f}s -> Chạm an toàn...")
-                cx = int(gw_l + gw_w * config.PHIEULUU_DISMISS_REL_X)
-                cy = int(gw_t + gw_h * config.PHIEULUU_DISMISS_REL_Y)
-                _adb_tap(adb, vp, cx, cy, "Chạm an toàn", log_cb)
-                last_known_state_time = now - 1.5
-
-        _sleep(0.35, stop_event)
-
-    log_cb("Đã dừng Auto Phiêu Lưu.")
+            _sleep(0.35, stop_event)
+    finally:
+        _win32_bg_enabled = False
+        _win32_get_hwnd = None
+        if hasattr(sct, "close"):
+            try:
+                sct.close()
+            except Exception:
+                pass
+        log_cb("Đã dừng Auto Phiêu Lưu.")

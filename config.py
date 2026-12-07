@@ -79,7 +79,6 @@ PURPLE_PX_THRESHOLD: int = 700
 # Trạng thái 4: Ô vàng mục tiêu trên thanh trượt
 HSV_YELLOW_LOWER = [15, 70, 90]
 HSV_YELLOW_UPPER = [38, 255, 255]
-YELLOW_MAX_WIDTH: int = 130  # Nếu rộng hơn 130px là chữ 'Hoàn hảo!' lóe sáng
 
 # Phao đỏ di chuyển trên thanh trượt (quét 2 dải đỏ của HSV)
 HSV_RED_LOWER1 = [0, 90, 90]
@@ -101,6 +100,8 @@ MINIGAME_MAX_DURATION: int = 45
 FISHING_WIN32_BG_FAST_HOLD_RANGE: tuple = (0.014, 0.022)
 FISHING_WIN32_BG_TOUCH_HOLD_RANGE: tuple = (0.045, 0.065)
 FISHING_WIN32_BG_JITTER_PX: int = 2
+WIN32_BG_SWIPE_STEP_MS: int = 16
+WIN32_BG_SWIPE_SETTLE_MS: int = 50
 FISHING_RENDER_CHILD_CLASSES: tuple = (
     "RenderWindow",
     "BlueStacksApp",
@@ -142,10 +143,6 @@ FISHING_CLAIM_CHECK_INTERVAL_IDLE: float = 0.15
 # 5. TOẠ ĐỘ & CẤU HÌNH CHO AUTO RALLY (SA HẢI MÊ THÀNH - GOLDRUSH)
 # ==============================================================================
 # A. Toạ độ tỉ lệ trong Popup Chi Tiết Rally ("Đơn Vị Tiêu Chuẩn / Xung Kích")
-# Tâm nút lớn "Tham gia" ở đáy màn hình
-RALLY_POPUP_JOIN_X: float = 0.580
-RALLY_POPUP_JOIN_Y: float = 0.940
-
 # Tâm nút Back nhỏ kế bên nút tham gia (góc dưới bên trái) để đóng popup về Mapview (tránh xa nút X ở giữa)
 RALLY_POPUP_BACK_X: float = 0.085
 RALLY_POPUP_BACK_Y: float = 0.940
@@ -161,10 +158,6 @@ RALLY_MAIN_BTN_REL_Y_MAX: float = 0.970
 RALLY_CLAIM_REWARD_X: float = 0.500
 RALLY_CLAIM_REWARD_Y: float = 0.838
 
-# Nút Kính Lúp dấu trừ (Thu nhỏ về bản đồ toàn cảnh Sa Hải Mê Thành)
-RALLY_ZOOM_BTN_REL_X: float = 0.084
-RALLY_ZOOM_BTN_REL_Y: float = 0.770
-
 # Vùng kiểm tra nút "Xác Nhận" nhận quà
 RALLY_REWARD_BTN_REL_X_MIN: float = 0.350
 RALLY_REWARD_BTN_REL_X_MAX: float = 0.650
@@ -174,7 +167,6 @@ RALLY_REWARD_BTN_REL_Y_MAX: float = 0.880
 # Ngưỡng pixel & dải màu cho nút "Xác Nhận" nhận quà (Chống nhận diện nhầm viền thẻ/thanh máu)
 HSV_RALLY_REWARD_GREEN_LOWER = [40, 110, 110]
 HSV_RALLY_REWARD_GREEN_UPPER = [80, 255, 255]
-RALLY_REWARD_PX_THRESHOLD: int = 2000
 RALLY_REWARD_GREEN_RATIO: float = 0.22
 
 # C. Toạ độ tỉ lệ Màn hình Chat & Chế độ Sa Hải Dune (Chat Liên Minh)
@@ -193,13 +185,7 @@ RALLY_CHAT_LIEN_MINH_TAB_Y: float = 0.119
 RALLY_CHAT_LIEN_MINH_TAB_Y_SLOT2: float = 0.245
 RALLY_CHAT_TAB_REL_X_MIN: float = 0.030
 RALLY_CHAT_TAB_REL_X_MAX: float = 0.180
-RALLY_CHAT_TAB_REL_Y_MIN: float = 0.070
-RALLY_CHAT_TAB_REL_Y_MAX: float = 0.180
-RALLY_CHAT_TAB2_REL_Y_MIN: float = 0.190
-RALLY_CHAT_TAB2_REL_Y_MAX: float = 0.300
 RALLY_CHAT_TAB_PURPLE_RATIO: float = 0.28
-RALLY_CHAT_WORLD_CYAN_RATIO: float = 0.05
-RALLY_CHAT_WORLD_MAX_GOLD_RATIO: float = 0.03
 RALLY_CHAT_TAB_MATCH_THRESHOLD: float = 0.68
 RALLY_CHAT_TAB_GRAY_MATCH_THRESHOLD: float = 0.78
 RALLY_CHAT_TAB_GOLD_MIN_RATIO: float = 0.15
@@ -255,9 +241,7 @@ RALLY_CHAT_SWIPE_DOWN_BOTTOM_Y: float = 0.800
 RALLY_CHAT_SWIPE_DOWN_DURATION_MS: int = 140
 RALLY_CHAT_SCROLL_UP_STEPS: int = 3
 
-# Nút mũi tên tím cuộn xuống tin nhắn mới nhất trong Chat (góc dưới phải)
-CHAT_SCROLL_BOTTOM_X: float = 0.915
-CHAT_SCROLL_BOTTOM_Y: float = 0.772
+# Vùng quét nút mũi tên tím cuộn xuống tin nhắn mới nhất trong Chat (góc dưới phải)
 CHAT_SCROLL_BTN_REL_X_MIN: float = 0.840
 CHAT_SCROLL_BTN_REL_X_MAX: float = 0.960
 CHAT_SCROLL_BTN_REL_Y_MIN: float = 0.700
@@ -282,43 +266,12 @@ ADB_SCREENCAP_TIMEOUT: float = 4.0
 ADB_CAPTURE_CACHE_TTL: float = 0.35
 
 # D. Dải màu & ngưỡng nhận diện cho Rally
-# Nút "Tham gia" màu xanh lá (Nút thật có > 12.000 px, ngưỡng 2500 loại bỏ 100% icon Mapview)
 HSV_RALLY_GREEN_LOWER = [35, 70, 70]
 HSV_RALLY_GREEN_UPPER = [85, 255, 255]
-RALLY_GREEN_PX_THRESHOLD: int = 2500
-
-# Nút xám "Chờ chấp thuận" / "Đã tham gia" / "Đã đầy" (Nút thật có > 11.000 px, ngưỡng 2500 loại bỏ 100% bóng mờ Mapview)
-RALLY_GREY_SAT_MAX: int = 50
-RALLY_GREY_VAL_MIN: int = 70
-RALLY_GREY_VAL_MAX: int = 210
-RALLY_GREY_PX_THRESHOLD: int = 2500
-
-# Dòng chữ xanh lá "Đã tham gia" trên avatar ở Map
-HSV_RALLY_JOINED_GREEN_LOWER = [35, 110, 110]
-HSV_RALLY_JOINED_GREEN_UPPER = [85, 255, 255]
-RALLY_JOINED_PX_THRESHOLD: int = 300
-
-# Ngưỡng nhận diện Template Matching tiêu đề 'Tổng Tấn Công!' trên Mapview
-# Ngưỡng nhận diện cờ Tổng Tấn Công (Rally thật: 0.70 - 0.89. Nhiễu địa hình/khói bụi: <= 0.54. Ngưỡng 0.58 lọc sạch 100% nhiễu)
-RALLY_MATCH_THRESHOLD: float = 0.58
-# Chiều cao chuẩn của viewport làm mốc tính tỉ lệ co dãn tự động (Adaptive Scale)
-RALLY_BASE_REFERENCE_HEIGHT: float = 1530.0
-# Dải tỷ lệ quét chuẩn quanh tỷ lệ 1.0 và mở rộng cho màn hình co nhỏ (720p, 1080p thu nhỏ trên multi-monitor)
 RALLY_SCALE_FACTORS = [1.00, 1.04, 0.96, 1.08, 0.92, 0.88, 0.84, 0.80, 1.15]
-# Bán kính kiểm tra trùng lặp ô đất (pixel) - Giảm xuống 30px để không khóa nhầm ô lân cận
 RALLY_FULL_TILE_RADIUS: int = 30
-
-# Cấu hình nhận diện Universal Timer Pill (Đa ngôn ngữ: mm:ss trên nền đen viền vàng, ngưỡng 0.55 lọc sạch nhiễu)
 RALLY_TIMER_MATCH_THRESHOLD: float = 0.55
-RALLY_TIMER_AVATAR_OFFSET_Y: float = 0.85  # Tỉ lệ dịch ngược từ đỉnh Timer lên tâm Avatar: click_y = timer_y - int(th * 0.85)
-
-# Ngưỡng nhận diện bảng Tấn Công ô đất (Hình 2 - Không phải Rally, cần tự đóng về Mapview)
-RALLY_TILE_ATTACK_YELLOW_PX: int = 1500  # Nút vàng "Tấn Công" góc dưới bên phải
-RALLY_TILE_ATTACK_RED_PX: int = 1500     # Thanh máu phòng thủ đỏ "Quân phòng thủ"
-
-# E. Cấu hình nhận diện Dải đen (Pillarbox Detection khi cửa sổ bị kéo dãn ngang)
-PILLARBOX_BLACK_THRESHOLD: float = 12.0  # Ngưỡng độ sáng xác định dải đen hai bên sườn
-PILLARBOX_MIN_MARGIN: int = 15           # Độ rộng lề tối thiểu (px) để kích hoạt loại trừ dải đen (tránh viền 1px)
+RALLY_TIMER_AVATAR_OFFSET_Y: float = 0.85
 
 # F. Cấu hình thời gian chờ (Delays - Đơn vị: Giây)
 # Ngưỡng bảng danh sách nhiều Rally (Type A - hỗ trợ 30+ Rally tại Dune)
@@ -343,41 +296,14 @@ RALLY_TYPE_A_SETTLE_MAX_CHECKS: int = 6
 RALLY_TYPE_A_CLOSE_COOLDOWN: float = 1.5
 RALLY_DUNE_REPEAT_CARD_WINDOW: float = 15.0
 
-# Thời gian giữ phím chuột (chạm cảm ứng Android an toàn)
-RALLY_DELAY_TAP_HOLD: float = 0.08
-
-# Thời gian chờ sau khi bấm nút "Tham gia" trong popup (đợi server phản hồi đổi màu nút)
-RALLY_DELAY_AFTER_JOIN_CLICK: float = 0.80
-
-# Thời gian chờ sau khi bấm nút Back nhỏ để đóng popup (đợi hoạt ảnh hạ popup)
 RALLY_DELAY_AFTER_BACK_CLICK: float = 0.80
-
-# Thời gian chờ sau khi bấm "Xác Nhận" nhận quà (chờ hoạt ảnh "Phần Thưởng!" 2s kết thúc và Mapview hiện lại)
 RALLY_DELAY_AFTER_CLAIM_REWARD: float = 2.20
-
-# Thời gian chờ sau khi bấm "Tham gia" trong Chat (đợi game tải bản đồ và mở popup)
 RALLY_DELAY_AFTER_CHAT_CLICK: float = 1.20
-
-# Thời gian chờ sau khi click Avatar trên Map (đợi tải dữ liệu ô trên map)
-RALLY_DELAY_AFTER_MAP_CLICK: float = 0.90
-
-# Thời gian chờ sau khi bấm nút cuộn tin mới trong Chat
 RALLY_DELAY_AFTER_SCROLL_CLICK: float = 0.40
-
-# Thời gian nghỉ giữa các lần quét khi ở trạng thái chờ
 RALLY_DELAY_IDLE_SLEEP: float = 0.40
 RALLY_SCAN_INTERVAL: float = 0.40
-
-# Thời gian khóa bỏ qua ô đã đầy trên Mapview (Cân bằng chuẩn 20s theo yêu cầu)
 RALLY_FULL_TILE_COOLDOWN: float = 20.0
-# Thời gian khóa bỏ qua ô không mở popup / ô đất trống (20s)
-RALLY_NON_INTERACTIVE_COOLDOWN: float = 20.0
-
-# Thời gian chờ kiểm tra lại ô đất vừa tham gia (20s)
 RALLY_JOINED_COOLDOWN: float = 20.0
-
-# Chế độ hoạt động: True = Quét & tham gia Rally qua Chat Liên Minh (Gold Rush & Sa Hải Dune)
-RALLY_ENABLE_CHAT_SCAN: bool = True
 
 # ==============================================================================
 # 6. CẤU HÌNH CHO AUTO PHIÊU LƯU CỔ VẬT (RELIC ADVENTURE)
@@ -435,10 +361,6 @@ PHIEULUU_CONFIRM_CENTER_X_MAX: float = 0.60
 PHIEULUU_DISMISS_REL_X: float = 0.150
 PHIEULUU_DISMISS_REL_Y: float = 0.350
 
-# Vị trí an toàn lề trên màn hình (Dùng cho Watchdog giải phóng kẹt)
-PHIEULUU_CENTER_REL_X: float = 0.150
-PHIEULUU_CENTER_REL_Y: float = 0.350
-
 # Thời gian chờ (Delays - giây)
 # Chờ hoạt ảnh bước đi khi bấm Tiến Lên (~2s theo yêu cầu)
 PHIEULUU_DELAY_AFTER_ADVANCE: float = 2.00
@@ -468,7 +390,6 @@ PHIEULUU_DELAY_AFTER_CONFIRM: float = 1.30
 
 # Cơ chế Chống Treo (Watchdog / Anti-stuck)
 PHIEULUU_WATCHDOG_UNKNOWN_TIMEOUT: float = 3.50    # Chạm an toàn nếu không rõ trạng thái sau 3.5s
-PHIEULUU_WATCHDOG_ACTIVATE_TIMEOUT: float = 8.00   # Kích hoạt lại cửa sổ nếu kẹt sau 8s
 PHIEULUU_SAME_STATE_MAX_RETRIES: int = 4           # Số lần bấm lại tối đa nếu trạng thái không đổi
 
 # Độ trễ thao tác với Balo & Rút lui
@@ -482,7 +403,6 @@ PHIEULUU_DELAY_AFTER_FLEE: float = 1.60
 PHIEULUU_DEFAULT_STRATEGY: str = "silver_ev"
 PHIEULUU_STRATEGIES = ("silver_ev", "smart_hybrid", "protect_s", "always_fight")
 PHIEULUU_VALID_MULTIPLIERS = (1, 2, 5, 10, 20, 50, 100, 200, 500)
-PHIEULUU_TORCH_OFFSETS = {1: 0, 2: 2, 3: 4, 4: 6, 5: 8}
 PHIEULUU_DEFAULT_TORCH_BONUS: int = 0
 PHIEULUU_MAX_EFFECTIVE_STAGE: int = 28
 PHIEULUU_LOSS_DROP_RATIO: float = 0.30
@@ -561,7 +481,6 @@ PHIEULUU_BAG_MAX_ROWS: int = 9
 PHIEULUU_BAG_MIN_VISIBLE_ROW_Y2: float = 0.035
 PHIEULUU_BAG_TOP_CLIPPED_Y_THRESHOLD: float = 0.015
 PHIEULUU_BAG_DUNGEON_BTN_REL_Y: float = 0.867
-PHIEULUU_BAG_DUNGEON_SYNC_MIN_ITEMS: int = 12
 PHIEULUU_PILL_WHITE_MIN_V: int = 150
 PHIEULUU_BAG_RETRY_WHITE_MIN_V: int = 130
 PHIEULUU_PILL_WHITE_MAX_S: int = 85
@@ -642,11 +561,8 @@ DEFAULT_HOTKEY: str = "F8"
 ZOBO_DEFAULT_SUBMODE: str = "farm_1x"
 ZOBO_USE_ENRAGE_IN_200X_DEFAULT: bool = False
 ZOBO_USE_ENRAGE_IN_1X: bool = True
-ZOBO_LOCKON_DURATION_SEC: float = 20.0
 ZOBO_ENRAGE_DURATION_SEC: float = 20.0
-ZOBO_LOCKON_EXIT_REMAINING_SEC: float = 8.0
 ZOBO_DEFAULT_MAX_FIRE_SEC: float = 8.0
-ZOBO_MAX_FIRE_SEC_OPTIONS = [8.0, 12.0, 14.5]
 ZOBO_200X_EST_COINS_PER_SEC: float = 686.0
 ZOBO_200X_ENRAGE_SPEED_MULT: float = 2.5
 ZOBO_FARM_1X_DURATION_SEC: float = 180.0
@@ -655,17 +571,18 @@ ZOBO_CONFIRM_FRAMES: int = 2
 ZOBO_MISSING_FRAMES_TO_EXIT: int = 2
 ZOBO_MIN_FIGHT_BEFORE_KS_CHECK_SEC: float = 1.00
 ZOBO_SHAMAN_MISSING_EXIT_SEC: float = 0.95
-ZOBO_LOCAL_ROI_HALF_PX: int = 120
+ZOBO_SHAMAN_MISSING_EXIT_SEC_MSS: float = 1.80
+ZOBO_LOCAL_ROI_HALF_PX: int = 165
 ZOBO_MONITOR_POLL_INTERVAL_MSS: float = 0.015
 ZOBO_MONITOR_POLL_INTERVAL_ADB: float = 0.080
-ZOBO_LOBBY_HOP_DELAY_SEC: float = 0.55
 ZOBO_ARENA_ENTER_WAIT_SEC: float = 0.45
 ZOBO_ARENA_ENTER_MAX_WAIT_SEC: float = 2.80
 ZOBO_ARENA_SETTLE_AFTER_ENTER_SEC: float = 0.35
-ZOBO_EXIT_WAIT_SEC: float = 1.25
+ZOBO_EXIT_WAIT_SEC: float = 0.55
+ZOBO_LOBBY_SETTLE_AFTER_EXIT_SEC: float = 0.35
+ZOBO_LOBBY_EXIT_MAX_WAIT_SEC: float = 2.50
 ZOBO_BUFF_TAP_DELAY_SEC: float = 0.15
 ZOBO_UNKNOWN_SCREEN_PAUSE_SEC: float = 3.0
-ZOBO_FARM_TAP_INTERVAL_SEC: float = 0.14
 ZOBO_FARM_HOLD_SEC: float = 0.65
 ZOBO_FARM_FLOOR_REL = (0.280, 0.365, 0.640, 0.655)
 ZOBO_FARM_CLUSTER_BLUR_PX: int = 55
@@ -693,7 +610,6 @@ ZOBO_FARM_ZOBO_MAX_VAL: int = 95
 ZOBO_FARM_MIN_CLUSTER_DENSITY: float = 0.14
 ZOBO_FARM_EMPTY_WAIT_SEC: float = 0.20
 ZOBO_LOBBY_SWITCH_STEP_DELAY_SEC: float = 0.40
-ZOBO_LOBBY_MAX_SWITCH_CLICKS: int = 9
 ZOBO_LOBBY_DOT_1X_MAX_X: float = 0.21
 ZOBO_LOBBY_DOT_200X_MIN_X: float = 0.84
 ZOBO_LOBBY_DOT_MIN_PX: int = 12
@@ -711,8 +627,6 @@ ZOBO_ENRAGE_BTN_X: float = 0.905
 ZOBO_ENRAGE_BTN_Y: float = 0.725
 ZOBO_LOCKON_BTN_X: float = 0.905
 ZOBO_LOCKON_BTN_Y: float = 0.830
-ZOBO_FARM_SHOOT_X: float = 0.500
-ZOBO_FARM_SHOOT_Y: float = 0.500
 
 # Vùng cắt tỉ lệ cho nhận diện UI & Shaman
 ZOBO_LOBBY_START_BTN_REL = (0.200, 0.900, 0.880, 0.985)
@@ -728,7 +642,6 @@ ZOBO_LOBBY_500X_DOT_INDEX: int = 8
 ZOBO_LOBBY_1000X_DOT_INDEX: int = 9
 ZOBO_LOBBY_PILL_REL = (0.580, 0.570, 0.790, 0.625)
 ZOBO_ARENA_PILL_REL = (0.550, 0.015, 0.720, 0.065)
-ZOBO_BUFF_PANEL_REL = (0.780, 0.640, 0.995, 0.915)
 ZOBO_LOCKON_ROI_REL = (0.810, 0.765, 0.990, 0.895)
 ZOBO_ENRAGE_ROI_REL = (0.810, 0.660, 0.990, 0.790)
 ZOBO_ARENA_X_ROI_REL = (0.420, 0.910, 0.580, 0.985)
@@ -763,8 +676,8 @@ ZOBO_LOCKON_MATCH_THRESHOLD: float = 0.56
 ZOBO_ENRAGE_MATCH_THRESHOLD: float = 0.52
 ZOBO_SHAMAN_BUBBLE_THRESHOLD: float = 0.52
 ZOBO_SHAMAN_SPRITE_THRESHOLD: float = 0.58
-ZOBO_SHAMAN_TRACK_THRESHOLD: float = 0.52
-ZOBO_SHAMAN_HITFLASH_TRACK_THRESHOLD: float = 0.62
+ZOBO_SHAMAN_TRACK_THRESHOLD: float = 0.47
+ZOBO_SHAMAN_HITFLASH_TRACK_THRESHOLD: float = 0.54
 ZOBO_SHAMAN_HITFLASH_RED_MIN_RATIO: float = 0.12
 ZOBO_SHAMAN_HITFLASH_RED_MIN_SAT: int = 170
 ZOBO_SHAMAN_HITFLASH_RED_MIN_VAL: int = 130

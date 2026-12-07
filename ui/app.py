@@ -119,18 +119,19 @@ class HelpDialog(ctk.CTkToplevel):
         )
         self._add_section(
             "2. Chọn Hiển thị (MSS) hay Chạy ngầm (ADB)?",
-            "• Hiển thị (MSS): Đọc ảnh cực nhanh, có chiếm chuột ở Câu Cá / Zobo\n"
-            "  để phản xạ tức thì. Không che hoặc thu nhỏ giả lập.\n"
-            "  -> Khuyên dùng: Câu Cá, Zobo (Săn Shaman 200×).\n"
-            "• Chạy ngầm (ADB): Không chiếm chuột, che/thu nhỏ vẫn chạy (nhớ tắt\n"
-            "  Eco Mode trên BlueStacks), nhưng đọc ảnh trễ ~0.3s.\n"
-            "  -> Khuyên dùng: Rally, Phiêu Lưu, Zobo (Farm Buff 1×).",
+            "• Hiển thị (MSS + Win32 Ngầm): Không chiếm chuột, không cần bật ADB,\n"
+            "  nhẹ RAM/CPU và phản xạ tức thì. Để cửa sổ giả lập hiện trên màn hình.\n"
+            "  -> Khuyên dùng cho cả 4 chế độ khi mở màn hình giả lập ở góc.\n"
+            "• Chạy ngầm (ADB): Không chiếm chuột, thu nhỏ/che kín giả lập vẫn chạy\n"
+            "  (tắt Eco Mode trên BlueStacks), nhưng cần bật ADB và trễ ~0.3s.\n"
+            "  -> Dùng khi muốn ẩn hẳn giả lập (Rally, Phiêu Lưu, Zobo 1×).",
         )
         self._add_section(
             "3. Chế độ, Auto Zobo & Treo 2 Acc",
             "• Rally / Câu Cá / Phiêu Lưu: Mở sẵn màn tương ứng rồi bấm Bắt Đầu.\n"
-            "• Zobo: 'Farm Buff 1×' (ADB) để tích buff · 'Săn Shaman 200×' (MSS)\n"
-            "  để cày điểm · Mới chạy thử nên chọn 'Test 200× (0 xu)' trước.\n"
+            "• Zobo: 'Farm Buff 1×' để tích buff · 'Săn Shaman 200×' (MSS) để cày\n"
+            "  điểm · Mới chạy thử nên chọn 'Test 200× (0 xu)' trước.\n"
+            "• Nếu giả lập chạy quyền Admin thì mở app bằng Run as Administrator.\n"
             "• Treo 2 giả lập: Mở 2 cửa sổ app, chọn riêng từng Giả lập và đổi\n"
             "  phím tắt (F8 / F9) để điều khiển độc lập · Discord: 9m0m",
         )
@@ -198,7 +199,6 @@ class AutoApp(ctk.CTk):
         self.stop_event = threading.Event()
         self.is_running = False
         self.selected_mode = "rally"
-        self.rally_mode = "chat"
         self.capture_mode = "mss"
         self.fishing_click_mode = "win32_bg"
         self._fishing_mode_map: Dict[str, str] = {
@@ -837,34 +837,42 @@ class AutoApp(ctk.CTk):
 
     def _update_mode_hint(self) -> None:
         if self.selected_mode == "rally":
-            cap_txt = "Chạy ngầm ADB (che/thu nhỏ vẫn chạy, tắt Eco Mode)" if self.capture_mode == "adb" else "Hiển thị MSS (không che/thu nhỏ giả lập)"
-            self.lbl_mode_hint.configure(text=f"Canh Chat Liên Minh (Gold Rush & Dune) · {cap_txt}")
+            cap_txt = (
+                "ADB ngầm (thu nhỏ/che vẫn chạy, tắt Eco Mode)"
+                if self.capture_mode == "adb"
+                else "MSS + Win32 Ngầm (không chiếm chuột, không cần ADB)"
+            )
+            self.lbl_mode_hint.configure(text=f"Canh Chat Liên Minh · {cap_txt}")
         elif self.selected_mode == "fishing":
             if self.fishing_click_mode == "win32_bg":
-                click_txt = "Click ngầm Win32 (~1-5ms, không chiếm chuột, không cần ADB)"
+                click_txt = "Win32 Ngầm (~1-5ms, không chiếm chuột, không cần ADB)"
             elif self.fishing_click_mode == "mouse":
-                click_txt = "Phản xạ 0.02s (tạm giữ chuột khi giật, không cần ADB)"
+                click_txt = "Chuột 0.02s (dự phòng, không cần ADB)"
             else:
                 click_txt = "ADB ngầm (trễ ~300ms, cần bật ADB)"
             self.lbl_mode_hint.configure(text=f"{click_txt} · Không che/thu nhỏ giả lập")
         elif self.selected_mode == "zobo":
             if self.zobo_submode == "farm_1x":
                 tip = (
-                    "MSS + Win32 Ngầm (không chiếm chuột, không che giả lập) · Chọn ADB nếu muốn thu nhỏ/che game"
+                    "MSS + Win32 Ngầm (không chiếm chuột, không cần ADB) · Đổi ADB nếu muốn thu nhỏ game"
                     if self.capture_mode == "mss"
-                    else "ADB chạy ngầm (không chiếm chuột, thu nhỏ/che giả lập vẫn chạy)"
+                    else "ADB ngầm (không chiếm chuột, thu nhỏ/che giả lập vẫn chạy)"
                 )
             elif self.zobo_submode in ("hunt_200x", "hunt_500x", "hunt_1000x"):
                 tip = (
-                    "Khuyên dùng MSS + Win32 Ngầm (không chiếm chuột, thoát nhanh ~0.12s khi KS/Kill)"
+                    "MSS + Win32 Ngầm (không chiếm chuột, thoát nhanh khi KS/Kill)"
                     if self.capture_mode == "mss"
-                    else "ADB chạy ngầm (thu nhỏ/che game vẫn chạy, nhưng thoát phòng trễ ~300ms)"
+                    else "ADB ngầm (thu nhỏ/che game vẫn chạy, thoát phòng trễ ~300ms)"
                 )
             else:
-                tip = "Chỉ ra vào 200× quét Shaman & ghi log · Không bắn, không tốn xu"
+                tip = "Test 200× quét Shaman & ghi log (0 xu, không bắn)"
             self.lbl_mode_hint.configure(text=tip)
         else:
-            cap_txt = "Chạy ngầm ADB (che/thu nhỏ vẫn chạy, tắt Eco Mode)" if self.capture_mode == "adb" else "Hiển thị MSS (không che/thu nhỏ giả lập)"
+            cap_txt = (
+                "ADB ngầm (thu nhỏ/che vẫn chạy, tắt Eco Mode)"
+                if self.capture_mode == "adb"
+                else "MSS + Win32 Ngầm (không chiếm chuột, không cần ADB)"
+            )
             strat_label = self.opt_adv_strategy.get() if hasattr(self, "opt_adv_strategy") else "Tối ưu Bạc (EV)"
             self.lbl_mode_hint.configure(text=f"{strat_label} · {cap_txt}")
 
@@ -1405,43 +1413,43 @@ class AutoApp(ctk.CTk):
     def test_single_click(self) -> None:
         use_win32_test = (
             (self.selected_mode == "fishing" and self.fishing_click_mode == "win32_bg")
-            or (self.selected_mode == "zobo" and self.capture_mode == "mss")
+            or (self.selected_mode in ("rally", "adventure", "zobo") and self.capture_mode == "mss")
         )
         if use_win32_test:
             if self.selected_hwnd is None:
-                self.log("[Lỗi] Chưa chọn Cửa sổ giả lập để test click ngầm Win32.")
+                self.log("Chưa chọn cửa sổ giả lập để test click Win32.")
                 return
             vp = self.get_current_viewport()
             if vp is None:
-                self.log("[Lỗi] Cửa sổ giả lập đang bị thu nhỏ — hãy mở hiển thị lên để test.")
+                self.log("Cửa sổ giả lập đang bị thu nhỏ, mở lên rồi test lại.")
                 return
             hwnd = self.selected_hwnd
 
             def _win32_worker():
-                self.log("Chuẩn bị test click ngầm Win32 vào tâm giả lập sau 1s...")
+                self.log("Test click ngầm Win32 sau 1s...")
                 time.sleep(1)
                 cx = vp[0] + vp[2] // 2
                 cy = vp[1] + vp[3] // 2
                 ok, err = post_background_click(hwnd, cx, cy, hold_sec=0.04, jitter_px=0, expected_vp=vp)
                 if ok:
-                    self.log(f"[OK] Đã gửi click ngầm Win32 tại ({cx}, {cy}) — không chiếm chuột.")
+                    self.log(f"[OK] Test click Win32 xong ({cx}, {cy}).")
                 elif err == ERROR_ACCESS_DENIED:
-                    self.log("[Lỗi] Windows chặn click ngầm (ERROR_ACCESS_DENIED) — hãy chạy app bằng Run as Administrator.")
+                    self.log("Windows chặn click ngầm (ERROR_ACCESS_DENIED), hãy mở app bằng Run as Administrator.")
                 else:
-                    self.log(f"[Lỗi] Không gửi được click ngầm Win32 (mã lỗi: {err}).")
+                    self.log(f"Không gửi được click Win32 (mã lỗi: {err}).")
 
             threading.Thread(target=_win32_worker, daemon=True).start()
             return
 
         if not self.adb.active_serial or not self.adb.screen_size:
-            self.log("[Lỗi] Chưa kết nối được ADB để test click.")
+            self.log("Chưa kết nối ADB để test click.")
             return
 
         vp = self.get_current_viewport()
         screen_sz = self.adb.screen_size
 
         def _worker():
-            self.log("Chuẩn bị test click ngầm vào tâm màn hình sau 1s...")
+            self.log("Test click ADB sau 1s...")
             time.sleep(1)
             if vp:
                 cx = vp[0] + vp[2] // 2
@@ -1451,10 +1459,10 @@ class AutoApp(ctk.CTk):
                 ax, ay = screen_sz[0] // 2, screen_sz[1] // 2
             ok = self.adb.tap(ax, ay)
             if ok:
-                self.log(f"[OK] Đã chạm ngầm tại Android ({ax}, {ay}) — không chiếm chuột.")
+                self.log(f"[OK] Test click ADB xong ({ax}, {ay}).")
             else:
                 err_detail = f" ({self.adb.last_error})" if self.adb.last_error else ""
-                self.log(f"[Lỗi] Không gửi được lệnh chạm{err_detail}. Kiểm tra cài đặt ADB/Root.")
+                self.log(f"Không gửi được lệnh chạm ADB{err_detail}. Kiểm tra cài đặt ADB/Root.")
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -1496,22 +1504,22 @@ class AutoApp(ctk.CTk):
             return
 
         mode = self.selected_mode
-        needs_adb = not (
-            (mode == "fishing" and self.fishing_click_mode in ("win32_bg", "mouse"))
-            or (mode == "zobo" and self.capture_mode == "mss")
+        needs_adb = (
+            (mode == "fishing" and self.fishing_click_mode == "adb")
+            or (mode in ("rally", "adventure", "zobo") and self.capture_mode == "adb")
         )
         if needs_adb and not self.adb.active_serial:
-            self.log("[Lỗi] Chưa kết nối được ADB. Bấm 'Quét lại' hoặc chọn Cổng ADB để thử.")
+            self.log("Chưa kết nối ADB. Bấm Quét lại hoặc chọn cổng ADB.")
             return
 
         needs_visible_window = (mode == "fishing") or (
             mode in ("rally", "adventure", "zobo") and self.capture_mode == "mss"
         )
         if needs_visible_window and self.selected_hwnd is None:
-            self.log("[Lỗi] Chế độ MSS / Câu Cá cần chọn một Cửa sổ giả lập (hoặc chuyển Đọc ảnh sang 'Chạy ngầm (ADB)').")
+            self.log("Chưa chọn cửa sổ giả lập (hoặc chuyển sang Chạy ngầm ADB).")
             return
         if needs_visible_window and self.get_current_viewport() is None:
-            self.log("[Cảnh báo] Cửa sổ giả lập đang chọn bị thu nhỏ hoặc không tìm thấy — hãy mở hiển thị lên để MSS đọc ảnh.")
+            self.log("Cửa sổ giả lập đang bị thu nhỏ, hãy mở lên để MSS đọc ảnh.")
 
         self.is_running = True
         self.stop_event.clear()
@@ -1523,21 +1531,21 @@ class AutoApp(ctk.CTk):
         )
 
         mode_names = {
-            "rally": "Auto Rally (Chat Liên Minh)",
+            "rally": "Auto Rally",
             "fishing": "Auto Câu Cá",
             "adventure": "Auto Phiêu Lưu",
-            "zobo": "Auto Zobo Shooter",
+            "zobo": "Auto Zobo",
         }
         conn_info = (
-            f"ADB: {self.adb.active_serial}"
+            f"ADB ({self.adb.active_serial})"
             if needs_adb
             else (
-                "Win32 Ngầm"
-                if (mode == "zobo" or self.fishing_click_mode == "win32_bg")
-                else "Chuột 0.02s"
+                "Chuột 0.02s"
+                if (mode == "fishing" and self.fishing_click_mode == "mouse")
+                else "MSS + Win32 Ngầm"
             )
         )
-        self.log(f"Bắt đầu: {mode_names.get(mode, mode)} · {conn_info}")
+        self.log(f"Bắt đầu {mode_names.get(mode, mode)} · {conn_info}")
 
         def _runner():
             try:
@@ -1547,8 +1555,8 @@ class AutoApp(ctk.CTk):
                         self.get_current_viewport,
                         self.stop_event,
                         self.log,
-                        rally_mode=self.rally_mode,
                         capture_mode=self.capture_mode,
+                        get_hwnd_func=lambda: self.selected_hwnd,
                     )
                 elif mode == "fishing":
                     run_fishing_loop(
@@ -1568,6 +1576,7 @@ class AutoApp(ctk.CTk):
                         capture_mode=self.capture_mode,
                         strategy=self.adventure_strategy,
                         torch_bonus_override=self.adventure_torch_override,
+                        get_hwnd_func=lambda: self.selected_hwnd,
                     )
                 elif mode == "zobo":
                     run_zobo_loop(

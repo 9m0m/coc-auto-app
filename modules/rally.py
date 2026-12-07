@@ -13,7 +13,12 @@ import mss
 
 import config
 import assets
-from core.viewport import screen_to_android
+from core.viewport import (
+    screen_to_android,
+    post_background_click,
+    post_background_swipe,
+    ERROR_ACCESS_DENIED,
+)
 from core.vision import ADBCaptureSession, safe_grab, create_capture_session, make_adb_viewport_getter
 from core.adb_manager import ADBManager
 
@@ -28,6 +33,9 @@ _last_raw_vp: Optional[Tuple[int, int, int, int]] = None
 _last_pillarbox_check: float = 0.0
 _consecutive_reward_claims: int = 0
 _last_skip_log_time: float = 0.0
+_win32_bg_enabled: bool = False
+_win32_get_hwnd: Optional[Callable[[], Optional[int]]] = None
+_win32_uipi_warned: bool = False
 _last_type_a_close_time: float = 0.0
 _last_chat_joined_sig: Optional[np.ndarray] = None
 _last_chat_joined_time: float = 0.0
@@ -63,13 +71,26 @@ def _sleep(seconds: float, stop_event: threading.Event, jitter: bool = True) -> 
 
 
 def _adb_tap(adb: ADBManager, vp: Tuple[int, int, int, int], win_x: int, win_y: int, desc: str = "", log_cb: Optional[Callable[[str], None]] = None):
-    """Chuyển đổi tọa độ Windows -> Android và chạm ngầm qua ADB."""
+    """Chạm ngầm qua Win32 PostMessageW (MSS) hoặc ADB Tap (chạy ngầm)."""
+    global _win32_uipi_warned
+    if _win32_bg_enabled and _win32_get_hwnd is not None:
+        hwnd = _win32_get_hwnd()
+        if hwnd:
+            jitter = int(getattr(config, "FISHING_WIN32_BG_JITTER_PX", 2))
+            ok, err_code = post_background_click(
+                hwnd, int(win_x), int(win_y), hold_sec=0.045, jitter_px=jitter, expected_vp=vp
+            )
+            if ok:
+                return
+            if err_code == ERROR_ACCESS_DENIED and not _win32_uipi_warned and log_cb is not None:
+                _win32_uipi_warned = True
+                log_cb("Windows chặn click ngầm (ERROR_ACCESS_DENIED). Mở tool bằng Run as Administrator cùng quyền giả lập.")
+            return
+
     if not adb or not adb.active_serial:
         return
     screen_sz = adb.screen_size or (720, 1280)
     ax, ay = screen_to_android(win_x, win_y, vp, screen_sz)
-    if desc and log_cb:
-        log_cb(f"-> {desc} (Android: {ax}, {ay})")
     adb.tap(ax, ay)
 
 
@@ -84,14 +105,32 @@ def _adb_swipe(
     desc: str = "",
     log_cb: Optional[Callable[[str], None]] = None,
 ):
-    """Chuyển đổi tọa độ Windows -> Android và vuốt ngầm qua ADB."""
+    """Vuốt ngầm qua Win32 PostMessageW (MSS) hoặc ADB Swipe (chạy ngầm)."""
+    global _win32_uipi_warned
+    if _win32_bg_enabled and _win32_get_hwnd is not None:
+        hwnd = _win32_get_hwnd()
+        if hwnd:
+            ok, err_code = post_background_swipe(
+                hwnd,
+                int(win_x1),
+                int(win_y1),
+                int(win_x2),
+                int(win_y2),
+                duration_ms=int(duration_ms),
+                expected_vp=vp,
+            )
+            if ok:
+                return
+            if err_code == ERROR_ACCESS_DENIED and not _win32_uipi_warned and log_cb is not None:
+                _win32_uipi_warned = True
+                log_cb("Windows chặn vuốt ngầm (ERROR_ACCESS_DENIED). Mở tool bằng Run as Administrator cùng quyền giả lập.")
+            return
+
     if not adb or not adb.active_serial:
         return
     screen_sz = adb.screen_size or (720, 1280)
     ax1, ay1 = screen_to_android(win_x1, win_y1, vp, screen_sz)
     ax2, ay2 = screen_to_android(win_x2, win_y2, vp, screen_sz)
-    if desc and log_cb:
-        log_cb(f"-> {desc} (Android vuốt: ({ax1}, {ay1}) -> ({ax2}, {ay2}))")
     adb.swipe(ax1, ay1, ax2, ay2, duration_ms)
 
 
@@ -933,30 +972,6 @@ def _handle_rally_detail_popup(
     return False, False
 
 
-def _has_chat_unread_badge(screen_crop: np.ndarray) -> bool:
-    """Kiểm tra chấm/số thông báo đỏ trên icon Chat ở góc dưới phải Mapview."""
-    if screen_crop is None or screen_crop.size == 0:
-        return False
-    gh, gw = screen_crop.shape[:2]
-    x1 = max(0, min(gw - 1, int(gw * getattr(config, "RALLY_CHAT_BADGE_REL_X_MIN", 0.840))))
-    x2 = max(x1 + 1, min(gw, int(gw * getattr(config, "RALLY_CHAT_BADGE_REL_X_MAX", 0.970))))
-    y1 = max(0, min(gh - 1, int(gh * getattr(config, "RALLY_CHAT_BADGE_REL_Y_MIN", 0.710))))
-    y2 = max(y1 + 1, min(gh, int(gh * getattr(config, "RALLY_CHAT_BADGE_REL_Y_MAX", 0.800))))
-
-    roi = screen_crop[y1:y2, x1:x2]
-    if roi.size == 0:
-        return False
-    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-    lower1 = np.array(getattr(config, "HSV_RED_LOWER1", [0, 90, 90]), dtype=np.uint8)
-    upper1 = np.array(getattr(config, "HSV_RED_UPPER1", [12, 255, 255]), dtype=np.uint8)
-    lower2 = np.array(getattr(config, "HSV_RED_LOWER2", [168, 90, 90]), dtype=np.uint8)
-    upper2 = np.array(getattr(config, "HSV_RED_UPPER2", [180, 255, 255]), dtype=np.uint8)
-    red_mask = cv2.bitwise_or(cv2.inRange(hsv, lower1, upper1), cv2.inRange(hsv, lower2, upper2))
-    red_ratio = float(np.count_nonzero(red_mask)) / float(max(1, roi.shape[0] * roi.shape[1]))
-    min_ratio = float(getattr(config, "RALLY_CHAT_BADGE_MIN_RATIO", 0.008))
-    return red_ratio >= min_ratio
-
-
 def _is_chat_open(screen_crop: np.ndarray) -> bool:
     """
     Xác nhận giao diện Chat đang mở:
@@ -1597,7 +1612,7 @@ def _run_chat_rally_loop(
             if is_pop:
                 chat_open_fail_streak = 0
                 if is_join:
-                    log_cb("Auto Rally: Đã xử lý popup & tham gia Rally -> Vào lại Chat camp tiếp")
+                    log_cb("Đã vào Rally, quay lại canh Chat")
                 _sleep(0.45, stop_event)
                 continue
 
@@ -1608,13 +1623,13 @@ def _run_chat_rally_loop(
             # 2. Mở lại khung Chat Liên Minh để đứng camp cố định
             chat_x = int(gw_l + gw_w * getattr(config, "RALLY_CHAT_ICON_X", 0.927))
             chat_y = int(gw_t + gw_h * getattr(config, "RALLY_CHAT_ICON_Y", 0.770))
-            _adb_tap(adb, vp, chat_x, chat_y, "Mở khung Chat Liên Minh để camp", log_cb)
+            _adb_tap(adb, vp, chat_x, chat_y, "Mở Chat", log_cb)
             chat_open_fail_streak += 1
             if chat_open_fail_streak >= warn_streak:
                 if capture_mode == "mss":
-                    log_cb("⚠️ Không thấy khung Chat sau nhiều lần mở -> Kiểm tra cửa sổ tool/app khác có đang che góc dưới phải giả lập không (hoặc chuyển sang 'Chạy ngầm ADB').")
+                    log_cb("Chưa mở được Chat, kiểm tra xem có cửa sổ nào che góc dưới phải giả lập không")
                 else:
-                    log_cb("⚠️ Không thấy khung Chat sau nhiều lần mở -> Kiểm tra xem game có đang đứng ở Mapview hay bị BlueStacks Eco Mode đóng băng khi thu nhỏ.")
+                    log_cb("Chưa mở được Chat, kiểm tra game đang ở Mapview hoặc tắt Eco Mode của giả lập")
                 chat_open_fail_streak = 0
             if _sleep(getattr(config, "RALLY_DELAY_AFTER_CHAT_OPEN", 0.95), stop_event):
                 break
@@ -1631,7 +1646,7 @@ def _run_chat_rally_loop(
             last_drift_scroll = time.time()
 
         if chat_res == "JOINED":
-            log_cb("Auto Rally: Đã tham gia Rally thành công! Quay lại Chat camp Rally tiếp theo...")
+            log_cb("Đã vào Rally, canh tiếp Chat")
             last_drift_scroll = time.time()
             _sleep(0.5, stop_event)
             continue
@@ -1650,13 +1665,28 @@ def run_rally_loop(
     log_cb: Callable[[str], None],
     rally_mode: str = "chat",
     capture_mode: str = "mss",
+    get_hwnd_func: Optional[Callable[[], Optional[int]]] = None,
 ) -> None:
-    """Vòng lặp chạy chính của Auto Rally (Thống nhất quét qua Chat Liên Minh cho cả Gold Rush & Sa Hải Dune)."""
+    """Vòng lặp chạy chính của Auto Rally (Quét Chat Liên Minh · MSS + Win32 Ngầm hoặc ADB)."""
+    global _win32_bg_enabled, _win32_get_hwnd, _win32_uipi_warned
     reset_rally_state()
+    _win32_bg_enabled = (capture_mode == "mss" and get_hwnd_func is not None)
+    _win32_get_hwnd = get_hwnd_func if _win32_bg_enabled else None
+    _win32_uipi_warned = False
+
     sct = create_capture_session(adb, capture_mode)
     active_get_vp = make_adb_viewport_getter(sct, adb) if capture_mode == "adb" else get_vp_func
-    cap_desc = "Chạy ngầm ADB" if capture_mode == "adb" else "Hiển thị MSS"
+    cap_desc = "Chạy ngầm ADB" if capture_mode == "adb" else ("MSS + Win32 Ngầm" if _win32_bg_enabled else "MSS")
 
-    log_cb(f"Khởi động Auto Rally (Quét Chat Liên Minh • {cap_desc})...")
-    _run_chat_rally_loop(sct, adb, active_get_vp, stop_event, log_cb, capture_mode=capture_mode)
-    log_cb("Đã dừng Auto Rally.")
+    log_cb(f"Bắt đầu Auto Rally · Quét Chat Liên Minh ({cap_desc})")
+    try:
+        _run_chat_rally_loop(sct, adb, active_get_vp, stop_event, log_cb, capture_mode=capture_mode)
+    finally:
+        _win32_bg_enabled = False
+        _win32_get_hwnd = None
+        if hasattr(sct, "close"):
+            try:
+                sct.close()
+            except Exception:
+                pass
+        log_cb("Đã dừng Auto Rally.")

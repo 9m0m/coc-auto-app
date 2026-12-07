@@ -202,18 +202,6 @@ def find_all_emulator_windows(include_minimized: bool = True) -> List[Dict[str, 
     return candidates
 
 
-def find_emulator_window() -> Optional[gw.Window]:
-    """
-    Tìm kiếm cửa sổ của các trình giả lập Android phổ biến đang mở.
-    Ưu tiên 1: Cửa sổ giả lập đang được người dùng click/focus (Foreground Window).
-    Ưu tiên 2: Cửa sổ có diện tích hiển thị lớn nhất trên màn hình.
-    """
-    windows = find_all_emulator_windows(include_minimized=False)
-    if not windows:
-        return None
-    return windows[0]["window"]
-
-
 def get_viewport_by_hwnd(hwnd: int, fallback_title: str = "") -> Optional[Tuple[int, int, int, int]]:
     """
     Lấy vùng viewport game theo đúng HWND đã chọn.
@@ -487,6 +475,55 @@ def find_render_child_hwnd(
     return candidates[0][2]
 
 
+def _resolve_bg_target(
+    parent_hwnd: int,
+    screen_x: int,
+    screen_y: int,
+    expected_vp: Optional[Tuple[int, int, int, int]] = None,
+) -> Optional[Tuple[int, int, int]]:
+    """
+    Tìm Child Render HWND phù hợp, đổi tọa độ màn hình -> client và kiểm tra nằm trong vùng hiển thị.
+    Trả về (target_hwnd, client_x, client_y) hoặc None nếu không hợp lệ.
+    """
+    if _user32_bg is None or not parent_hwnd:
+        return None
+
+    target_hwnd = find_render_child_hwnd(parent_hwnd, expected_vp=expected_vp)
+    crect = wintypes.RECT()
+
+    def _convert_and_validate(hwnd_try: int) -> Optional[Tuple[int, int]]:
+        local_pt = wintypes.POINT(int(screen_x), int(screen_y))
+        if not _user32_bg.ScreenToClient(hwnd_try, ctypes.byref(local_pt)):
+            return None
+        if not _user32_bg.GetClientRect(hwnd_try, ctypes.byref(crect)):
+            return None
+        cw = crect.right - crect.left
+        ch = crect.bottom - crect.top
+        if cw <= 0 or ch <= 0:
+            return None
+        if 0 <= local_pt.x < cw and 0 <= local_pt.y < ch:
+            return int(local_pt.x), int(local_pt.y)
+        return None
+
+    coords = _convert_and_validate(target_hwnd)
+    if coords is None and target_hwnd != parent_hwnd:
+        target_hwnd = parent_hwnd
+        coords = _convert_and_validate(parent_hwnd)
+    if coords is None:
+        return None
+    return target_hwnd, coords[0], coords[1]
+
+
+def _wake_bg_window(parent_hwnd: int, target_hwnd: int) -> None:
+    """Gửi WM_ACTIVATE để đánh thức bộ nhận input của giả lập (nhất là BlueStacks 5) mà không cướp focus."""
+    if _user32_bg is None:
+        return
+    ctypes.set_last_error(0)
+    _user32_bg.PostMessageW(target_hwnd, WM_ACTIVATE, WA_ACTIVE, 0)
+    if target_hwnd != parent_hwnd:
+        _user32_bg.PostMessageW(parent_hwnd, WM_ACTIVATE, WA_ACTIVE, 0)
+
+
 def post_background_click(
     parent_hwnd: int,
     screen_x: int,
@@ -512,40 +549,14 @@ def post_background_click(
         click_x += random.randint(-jitter_px, jitter_px)
         click_y += random.randint(-jitter_px, jitter_px)
 
-    target_hwnd = find_render_child_hwnd(parent_hwnd, expected_vp=expected_vp)
-    pt = wintypes.POINT(click_x, click_y)
-    crect = wintypes.RECT()
-
-    def _convert_and_validate(hwnd_try: int) -> Optional[Tuple[int, int]]:
-        local_pt = wintypes.POINT(click_x, click_y)
-        if not _user32_bg.ScreenToClient(hwnd_try, ctypes.byref(local_pt)):
-            return None
-        if not _user32_bg.GetClientRect(hwnd_try, ctypes.byref(crect)):
-            return None
-        cw = crect.right - crect.left
-        ch = crect.bottom - crect.top
-        if cw <= 0 or ch <= 0:
-            return None
-        if 0 <= local_pt.x < cw and 0 <= local_pt.y < ch:
-            return int(local_pt.x), int(local_pt.y)
-        return None
-
-    client_coords = _convert_and_validate(target_hwnd)
-    if client_coords is None and target_hwnd != parent_hwnd:
-        target_hwnd = parent_hwnd
-        client_coords = _convert_and_validate(parent_hwnd)
-
-    if client_coords is None:
+    resolved = _resolve_bg_target(parent_hwnd, click_x, click_y, expected_vp=expected_vp)
+    if resolved is None:
         return False, -2
 
-    cx, cy = client_coords
+    target_hwnd, cx, cy = resolved
     lparam = _make_lparam(cx, cy)
 
-    # Đánh thức bộ nhận input của giả lập (nhất là BlueStacks 5 khi mất focus) mà không cướp chuột/cửa sổ
-    ctypes.set_last_error(0)
-    _user32_bg.PostMessageW(target_hwnd, WM_ACTIVATE, WA_ACTIVE, 0)
-    if target_hwnd != parent_hwnd:
-        _user32_bg.PostMessageW(parent_hwnd, WM_ACTIVATE, WA_ACTIVE, 0)
+    _wake_bg_window(parent_hwnd, target_hwnd)
 
     ctypes.set_last_error(0)
     _user32_bg.PostMessageW(target_hwnd, WM_MOUSEMOVE, 0, lparam)
@@ -553,8 +564,7 @@ def post_background_click(
     ctypes.set_last_error(0)
     ok_down = bool(_user32_bg.PostMessageW(target_hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam))
     if not ok_down:
-        err = ctypes.get_last_error()
-        return False, int(err)
+        return False, int(ctypes.get_last_error())
 
     if hold_sec > 0:
         time.sleep(float(hold_sec))
@@ -562,8 +572,7 @@ def post_background_click(
     ctypes.set_last_error(0)
     ok_up = bool(_user32_bg.PostMessageW(target_hwnd, WM_LBUTTONUP, 0, lparam))
     if not ok_up:
-        err = ctypes.get_last_error()
-        return False, int(err)
+        return False, int(ctypes.get_last_error())
 
     return True, 0
 
@@ -590,39 +599,14 @@ def post_background_hold(
         click_x += random.randint(-jitter_px, jitter_px)
         click_y += random.randint(-jitter_px, jitter_px)
 
-    target_hwnd = find_render_child_hwnd(parent_hwnd, expected_vp=expected_vp)
-    crect = wintypes.RECT()
-
-    def _convert_and_validate(hwnd_try: int) -> Optional[Tuple[int, int]]:
-        local_pt = wintypes.POINT(click_x, click_y)
-        if not _user32_bg.ScreenToClient(hwnd_try, ctypes.byref(local_pt)):
-            return None
-        if not _user32_bg.GetClientRect(hwnd_try, ctypes.byref(crect)):
-            return None
-        cw = crect.right - crect.left
-        ch = crect.bottom - crect.top
-        if cw <= 0 or ch <= 0:
-            return None
-        if 0 <= local_pt.x < cw and 0 <= local_pt.y < ch:
-            return int(local_pt.x), int(local_pt.y)
-        return None
-
-    client_coords = _convert_and_validate(target_hwnd)
-    if client_coords is None and target_hwnd != parent_hwnd:
-        target_hwnd = parent_hwnd
-        client_coords = _convert_and_validate(parent_hwnd)
-
-    if client_coords is None:
+    resolved = _resolve_bg_target(parent_hwnd, click_x, click_y, expected_vp=expected_vp)
+    if resolved is None:
         return False, -2
 
-    cx, cy = client_coords
+    target_hwnd, cx, cy = resolved
     lparam = _make_lparam(cx, cy)
 
-    # Đánh thức bộ nhận input của giả lập (nhất là BlueStacks 5 khi mất focus) mà không cướp chuột/cửa sổ
-    ctypes.set_last_error(0)
-    _user32_bg.PostMessageW(target_hwnd, WM_ACTIVATE, WA_ACTIVE, 0)
-    if target_hwnd != parent_hwnd:
-        _user32_bg.PostMessageW(parent_hwnd, WM_ACTIVATE, WA_ACTIVE, 0)
+    _wake_bg_window(parent_hwnd, target_hwnd)
 
     ctypes.set_last_error(0)
     _user32_bg.PostMessageW(target_hwnd, WM_MOUSEMOVE, 0, lparam)
@@ -630,8 +614,7 @@ def post_background_hold(
     ctypes.set_last_error(0)
     ok_down = bool(_user32_bg.PostMessageW(target_hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam))
     if not ok_down:
-        err = ctypes.get_last_error()
-        return False, int(err)
+        return False, int(ctypes.get_last_error())
 
     try:
         deadline = time.time() + max(0.05, float(hold_sec))
@@ -642,5 +625,81 @@ def post_background_hold(
     finally:
         ctypes.set_last_error(0)
         _user32_bg.PostMessageW(target_hwnd, WM_LBUTTONUP, 0, lparam)
+
+    return True, 0
+
+
+def post_background_swipe(
+    parent_hwnd: int,
+    screen_x1: int,
+    screen_y1: int,
+    screen_x2: int,
+    screen_y2: int,
+    duration_ms: int = 450,
+    settle_ms: Optional[int] = None,
+    stop_event: Any = None,
+    expected_vp: Optional[Tuple[int, int, int, int]] = None,
+) -> Tuple[bool, int]:
+    """
+    Vuốt ngầm qua Win32 PostMessageW (không chiếm chuột).
+    Với thao tác cuộn êm (duration_ms >= 300), tự giữ yên một nhịp ngắn ở điểm cuối
+    để triệt tiêu quán tính fling trước khi nhả chuột.
+    """
+    if _user32_bg is None or not parent_hwnd:
+        return False, -1
+
+    resolved_start = _resolve_bg_target(parent_hwnd, int(screen_x1), int(screen_y1), expected_vp=expected_vp)
+    if resolved_start is None:
+        return False, -2
+    target_hwnd, x1, y1 = resolved_start
+
+    end_pt = wintypes.POINT(int(screen_x2), int(screen_y2))
+    crect = wintypes.RECT()
+    if not _user32_bg.ScreenToClient(target_hwnd, ctypes.byref(end_pt)):
+        return False, -2
+    if not _user32_bg.GetClientRect(target_hwnd, ctypes.byref(crect)):
+        return False, -2
+    cw = max(1, crect.right - crect.left)
+    ch = max(1, crect.bottom - crect.top)
+    x2 = max(0, min(cw - 1, int(end_pt.x)))
+    y2 = max(0, min(ch - 1, int(end_pt.y)))
+
+    step_ms = max(8, int(getattr(config, "WIN32_BG_SWIPE_STEP_MS", 16)))
+    eff_duration_ms = max(step_ms, int(duration_ms))
+    if settle_ms is None:
+        eff_settle_ms = int(getattr(config, "WIN32_BG_SWIPE_SETTLE_MS", 50)) if eff_duration_ms >= 300 else 0
+    else:
+        eff_settle_ms = max(0, int(settle_ms))
+
+    steps = max(4, int(round(eff_duration_ms / float(step_ms))))
+    step_sleep = (eff_duration_ms / 1000.0) / float(steps)
+
+    _wake_bg_window(parent_hwnd, target_hwnd)
+
+    lp_start = _make_lparam(x1, y1)
+    ctypes.set_last_error(0)
+    _user32_bg.PostMessageW(target_hwnd, WM_MOUSEMOVE, 0, lp_start)
+
+    ctypes.set_last_error(0)
+    ok_down = bool(_user32_bg.PostMessageW(target_hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp_start))
+    if not ok_down:
+        return False, int(ctypes.get_last_error())
+
+    last_x, last_y = x1, y1
+    try:
+        for i in range(1, steps + 1):
+            if stop_event is not None and stop_event.is_set():
+                break
+            frac = i / float(steps)
+            cur_x = int(round(x1 + (x2 - x1) * frac))
+            cur_y = int(round(y1 + (y2 - y1) * frac))
+            last_x, last_y = cur_x, cur_y
+            _user32_bg.PostMessageW(target_hwnd, WM_MOUSEMOVE, MK_LBUTTON, _make_lparam(cur_x, cur_y))
+            time.sleep(step_sleep)
+        if eff_settle_ms > 0 and (stop_event is None or not stop_event.is_set()):
+            time.sleep(eff_settle_ms / 1000.0)
+    finally:
+        ctypes.set_last_error(0)
+        _user32_bg.PostMessageW(target_hwnd, WM_LBUTTONUP, 0, _make_lparam(last_x, last_y))
 
     return True, 0

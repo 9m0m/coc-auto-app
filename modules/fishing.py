@@ -60,8 +60,6 @@ def _mouse_touch_tap(
     """Chạm cảm ứng Win32 mô phỏng tay người giữ 55-75ms, độ lệch ±2px."""
     if not user32:
         return
-    if desc and log_cb:
-        log_cb(f"-> [Chuột] {desc} ({x}, {y})")
     click_x = int(x)
     click_y = int(y)
     hold_time = 0.065
@@ -88,8 +86,6 @@ def _adb_tap(
         return
     screen_sz = adb.screen_size or (720, 1280)
     ax, ay = screen_to_android(win_x, win_y, vp, screen_sz)
-    if desc and log_cb:
-        log_cb(f"-> [ADB] {desc} (Android: {ax}, {ay})")
     adb.tap(ax, ay)
 
 
@@ -115,9 +111,6 @@ def _win32_bg_tap(
     hold_sec = random.uniform(float(hold_range[0]), float(hold_range[1]))
     jitter_px = int(getattr(config, "FISHING_WIN32_BG_JITTER_PX", 2))
 
-    if desc and log_cb and not is_fast:
-        log_cb(f"-> [Win32 Ngầm] {desc} ({screen_x}, {screen_y})")
-
     ok, err_code = post_background_click(
         hwnd,
         screen_x,
@@ -128,11 +121,7 @@ def _win32_bg_tap(
     )
     if not ok and err_code == ERROR_ACCESS_DENIED and log_cb is not None:
         if uipi_warned_ref is None or not uipi_warned_ref:
-            log_cb(
-                "[Cảnh báo] Windows chặn click ngầm Win32 (ERROR_ACCESS_DENIED). "
-                "Hãy chạy COC AutoMaster bằng 'Run as Administrator' cùng quyền với giả lập, "
-                "hoặc chuyển sang chế độ 'Chuột'."
-            )
+            log_cb("Windows chặn click ngầm (ERROR_ACCESS_DENIED). Mở tool bằng Run as Administrator cùng quyền giả lập.")
             if uipi_warned_ref is not None:
                 uipi_warned_ref.append(True)
     return ok
@@ -479,8 +468,8 @@ def run_fishing_loop(
         "mouse": "Chiếm chuột (0.02s)",
         "adb": "Click ảo (ADB ngầm)",
     }
-    mode_name = mode_labels.get(click_mode, "Click ảo (ADB ngầm)")
-    log_cb(f"Khởi động Auto Câu Cá (Cơ chế: {mode_name})...")
+    mode_name = mode_labels.get(click_mode, "ADB ngầm")
+    log_cb(f"Bắt đầu Auto Câu Cá ({mode_name})")
     sct = mss.mss()
     uipi_warned_ref: list = []
 
@@ -494,7 +483,8 @@ def run_fishing_loop(
     adaptive_btn_rel_x: Optional[float] = None
     adaptive_btn_rel_y: Optional[float] = None
 
-    while not stop_event.is_set():
+    try:
+      while not stop_event.is_set():
         vp = get_vp_func()
         if not vp:
             log_cb("Chờ phát hiện cửa sổ game...")
@@ -603,7 +593,6 @@ def run_fishing_loop(
                     ):
                         adaptive_btn_rel_x = det_rel_x
                         adaptive_btn_rel_y = det_rel_y
-                        log_cb(f"[Thích ứng] Khóa tâm nút câu: Rel X = {adaptive_btn_rel_x:.3f}, Rel Y = {adaptive_btn_rel_y:.3f} ({det_col})")
                     btn_screen_x = det_x
                     btn_screen_y = det_y
                     btn_box["left"] = btn_screen_x - btn_radius
@@ -633,17 +622,15 @@ def run_fishing_loop(
 
             is_bite = (det_col == "purple") or (purple_px > config.PURPLE_PX_THRESHOLD)
             if is_bite:
-                log_cb(f"[Phục hồi] Cá đang cắn ({det_area or purple_px}px tím) -> GIẬT CẦN!")
+                log_cb("Cá đang cắn -> giật cần")
                 _tap(btn_screen_x, btn_screen_y, "Giật cần", is_fast=True)
                 if _sleep_check(0.35, stop_event):
                     break
                 state = "MINIGAME_SLIDER"
-                log_cb("[3/4] Quét thanh trượt...")
                 continue
 
             is_grey = (det_col == "grey") or (grey_px > config.GREY_PX_THRESHOLD)
             if is_grey and not is_bite:
-                log_cb(f"[Phục hồi] Cần dưới nước ({grey_px}px xám) -> Chờ cá cắn...")
                 state = "WAITING_BITE"
                 bite_wait_start = time.time()
                 no_rod_start = 0.0
@@ -653,7 +640,7 @@ def run_fishing_loop(
 
             is_green = (det_col == "green") or (green_px > config.GREEN_PX_THRESHOLD)
             if is_green:
-                log_cb(f"[1/4] Thả cần ({green_px}px xanh)...")
+                log_cb("Thả cần")
                 _tap(btn_screen_x, btn_screen_y, "Nút quăng cần")
                 if _sleep_check(1.5, stop_event):
                     break
@@ -664,12 +651,11 @@ def run_fishing_loop(
                 last_heartbeat = time.time()
                 continue
 
-            if now - last_heartbeat > 2.0:
-                log_cb(f"[Chờ] Xanh: {green_px} | Xám: {grey_px} | Tím: {purple_px}")
+            if now - last_heartbeat > 4.0:
+                log_cb("Đang chờ nút thả cần...")
                 last_heartbeat = now
 
             if now - wait_ready_start > 1.5:
-                log_cb("[Giải phóng] Chạm giải phóng thẻ bài / popup tồn dư...")
                 _tap(card_screen_x, card_screen_y, "Giải phóng thẻ bài")
                 time.sleep(0.2)
                 _tap(card_screen_x, card_confirm_y, "Giải phóng xác nhận giữa")
@@ -725,7 +711,6 @@ def run_fishing_loop(
                     ):
                         adaptive_btn_rel_x = det_rel_x
                         adaptive_btn_rel_y = det_rel_y
-                        log_cb(f"[Thích ứng] Khóa tâm nút câu khi chờ: Rel X = {adaptive_btn_rel_x:.3f}, Rel Y = {adaptive_btn_rel_y:.3f} ({det_col})")
                     btn_screen_x = det_x
                     btn_screen_y = det_y
                     btn_box["left"] = btn_screen_x - btn_radius
@@ -755,23 +740,21 @@ def run_fishing_loop(
             # Phát hiện cá cắn (Ưu tiên trực tiếp từ nhận diện thích ứng det_col hoặc qua ngưỡng pixel tím)
             is_bite = (det_col == "purple") or (purple_px > config.PURPLE_PX_THRESHOLD)
             if is_bite:
-                log_cb(f"[2/4] CÁ CẮN! ({det_area or purple_px}px tím) -> GIẬT CẦN!")
+                log_cb("Cá cắn -> giật cần")
                 _tap(btn_screen_x, btn_screen_y, "Giật cần", is_fast=True)
                 if _sleep_check(0.35, stop_event):
                     break
                 state = "MINIGAME_SLIDER"
-                log_cb("[3/4] Quét thanh trượt minigame...")
                 continue
 
             is_green = (det_col == "green") or (green_px > config.GREEN_PX_THRESHOLD and grey_px < 300)
             if is_green and not is_bite:
-                log_cb(f"[Phục hồi] Cần trên bờ ({green_px}px xanh) -> Thả cần lại!")
                 state = "READY_TO_CAST"
                 wait_ready_start = time.time()
                 continue
 
-            if now - last_heartbeat > 2.0:
-                log_cb(f"[2/4] Đang chờ cá cắn... Xám: {grey_px} | Tím: {purple_px}")
+            if now - last_heartbeat > 5.0:
+                log_cb("Đang chờ cá cắn...")
                 last_heartbeat = now
 
             # Bất thường: Không có cần dưới nước > 2.5s (chỉ kích hoạt khi chắc chắn không có cá cắn)
@@ -779,7 +762,7 @@ def run_fishing_loop(
                 if no_rod_start == 0.0:
                     no_rod_start = now
                 elif now - no_rod_start > 2.5:
-                    log_cb("[Giải phóng] Mất cần > 2.5s -> Tự giải thoát popup...")
+                    log_cb("Mất nút câu > 2.5s -> đóng popup tồn dư")
                     _tap(card_screen_x, card_screen_y, "Giải phóng thẻ")
                     time.sleep(0.2)
                     _tap(card_screen_x, card_confirm_y, "Giải phóng xác nhận giữa")
@@ -932,7 +915,6 @@ def run_fishing_loop(
                             _tap(btn_screen_x, btn_screen_y, is_fast=True)
                             hit_count += 1
                             last_hit_time = cur_t
-                            log_cb(f"  -> [Hoàn Hảo #{hit_count}] Phao ({bobber_x}) trúng ô vàng [{l_start}, {l_end}] (Rộng: {y_width}px)")
                             locked_yellow = None
                             prev_bobber_x = None
                             slider_phase = "SEARCH_BOX"
@@ -950,29 +932,23 @@ def run_fishing_loop(
         # BƯỚC 4: NHẬN QUÀ / ĐÓNG POPUP (CLAIM_REWARD - ĐA TẦNG AN TOÀN)
         # =========================================================
         elif state == "CLAIM_REWARD":
-            log_cb("[4/4] Chờ hoạt ảnh cá (1.0s)...")
             if _sleep_check(1.0, stop_event):
                 break
 
             # Chuỗi chạm 3 điểm an toàn đa tầng (Tâm thẻ -> Nút giữa -> Nút đáy)
-            # Giúp đóng triệt để mọi popup: Cá Lam, Kỷ Lục Mới, Cá Mới, Chia Sẻ kể cả trên máy giật lag 2GB RAM
             for attempt in range(4):
-                # Nhịp 1: Chạm tâm thẻ bài kỷ lục / cá mới (Rel Y = 0.480)
-                _tap(card_screen_x, card_screen_y, f"Đóng thẻ bài (Lần {attempt + 1})")
+                _tap(card_screen_x, card_screen_y, "Đóng thẻ bài")
                 if _sleep_check(0.25, stop_event):
                     break
 
-                # Nhịp 2: Chạm nút xác nhận / tiếp tục giữa màn hình (Rel Y = 0.720)
-                _tap(card_screen_x, card_confirm_y, f"Chạm xác nhận giữa (Lần {attempt + 1})")
+                _tap(card_screen_x, card_confirm_y, "Xác nhận giữa")
                 if _sleep_check(0.25, stop_event):
                     break
 
-                # Nhịp 3: Chạm nút Nhận Ngay ở đáy (Rel Y = 0.870)
-                _tap(claim_screen_x, claim_screen_y, f"Nhận Ngay (Lần {attempt + 1})")
+                _tap(claim_screen_x, claim_screen_y, "Nhận Ngay")
                 if _sleep_check(0.35, stop_event):
                     break
 
-                # Kiểm tra nút Nhận Ngay xem đã biến mất chưa
                 claim_bgr = safe_grab(sct, claim_box)
                 has_green = False
                 if claim_bgr is not None:
@@ -984,24 +960,26 @@ def run_fishing_loop(
                     )
                     has_green = np.count_nonzero(c_green) > 250
 
-                # Nếu sau ít nhất 1 lần chạm mà không còn nút Nhận Ngay: kiểm tra xem nút cần câu trên bờ đã xuất hiện chưa
                 if not has_green and attempt >= 1:
                     btn_bgr_chk = safe_grab(sct, btn_box)
                     if btn_bgr_chk is not None:
                         chk_g, chk_gr, chk_p = analyze_button_colors(btn_bgr_chk)
                         if chk_g > config.GREEN_PX_THRESHOLD or chk_gr > config.GREY_PX_THRESHOLD:
-                            break  # Game đã quay về hồ câu thành công!
+                            break
 
             fish_count += 1
-            log_cb(f"[4/4] Nhận thưởng thành công! Tổng số cá: {fish_count}")
+            log_cb(f"Xong cá #{fish_count}")
 
             if _sleep_check(0.3, stop_event):
                 break
 
             state = "READY_TO_CAST"
             wait_ready_start = time.time()
-            log_cb("=" * 35)
-            log_cb("[Vòng mới] Chuẩn bị thả mồi...")
             last_heartbeat = time.time()
-
-    log_cb("Đã dừng Auto Câu Cá.")
+    finally:
+        if hasattr(sct, "close"):
+            try:
+                sct.close()
+            except Exception:
+                pass
+        log_cb("Đã dừng Auto Câu Cá.")

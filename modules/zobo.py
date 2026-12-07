@@ -164,11 +164,7 @@ def _warn_uipi_once(
     if err_code != ERROR_ACCESS_DENIED or log_cb is None:
         return
     if uipi_warned_ref is None or not uipi_warned_ref:
-        log_cb(
-            "[Cảnh báo] Windows chặn click ngầm Win32 (ERROR_ACCESS_DENIED). "
-            "Hãy chạy COC AutoMaster bằng 'Run as Administrator' cùng quyền với giả lập, "
-            "hoặc chuyển Đọc ảnh sang 'Chạy ngầm (ADB)'."
-        )
+        log_cb("Windows chặn click ngầm (ERROR_ACCESS_DENIED). Mở tool bằng Run as Administrator cùng quyền giả lập.")
         if uipi_warned_ref is not None:
             uipi_warned_ref.append(True)
 
@@ -185,7 +181,7 @@ def _tap_point(
     hwnd: Optional[int] = None,
     uipi_warned_ref: Optional[list] = None,
 ) -> bool:
-    """Thực hiện chạm vào tọa độ tỉ lệ (rel_x, rel_y) bằng Win32 ngầm, chuột siêu tốc hoặc ADB."""
+    """Thực hiện chạm vào tọa độ tỉ lệ (rel_x, rel_y) bằng Win32 ngầm, chuột hoặc ADB."""
     vx, vy, vw, vh = vp
     rx = max(0.0, min(1.0, float(rel_x)))
     ry = max(0.0, min(1.0, float(rel_y)))
@@ -205,8 +201,6 @@ def _tap_point(
                 expected_vp=vp,
             )
             if ok:
-                if desc and log_cb:
-                    log_cb(f"-> [Win32 Ngầm] {desc} ({sx}, {sy})")
                 return True
             _warn_uipi_once(err_code, log_cb, uipi_warned_ref)
         return False
@@ -219,15 +213,11 @@ def _tap_point(
         user32.mouse_event(0x0002, 0, 0, 0, 0)
         time.sleep(hold)
         user32.mouse_event(0x0004, 0, 0, 0, 0)
-        if desc and log_cb:
-            log_cb(f"-> [Chuột] {desc} ({jx}, {jy})")
         return True
 
     if adb is not None and adb.active_serial:
         screen_sz = adb.screen_size or (720, 1280)
         ax, ay = screen_to_android(sx, sy, vp, screen_sz)
-        if desc and log_cb:
-            log_cb(f"-> [ADB] {desc} (Android: {ax}, {ay})")
         adb.tap(ax, ay)
         return True
 
@@ -275,19 +265,6 @@ def _hold_point(
             adb.swipe(ax, ay, ax, ay, duration_ms=int(duration * 1000))
             return True
         return False
-
-    if click_mode == "mouse" and user32 is not None:
-        user32.SetCursorPos(int(sx), int(sy))
-        user32.mouse_event(0x0002, 0, 0, 0, 0)  # LEFTDOWN
-        try:
-            deadline = time.time() + duration
-            while time.time() < deadline:
-                if stop_event.is_set():
-                    break
-                time.sleep(0.03)
-        finally:
-            user32.mouse_event(0x0004, 0, 0, 0, 0)  # Luôn nhả chuột an toàn
-        return True
 
     if adb is not None and adb.active_serial:
         screen_sz = adb.screen_size or (720, 1280)
@@ -708,6 +685,7 @@ def _check_shaman_body_color_guard(frame: np.ndarray, cx: int, cy: int, radius: 
 def detect_shaman_full(
     frame: np.ndarray,
     templates: Dict[str, np.ndarray],
+    allow_hitflash: bool = False,
 ) -> ShamanMatch:
     """
     Nhận diện Shaman kép (Dual Shaman Detector):
@@ -771,6 +749,31 @@ def detect_shaman_full(
                     )
         if best_match.found:
             return best_match
+
+    # Detector C (chỉ dùng trong pha FIGHTING): tìm lại Shaman đang nháy đỏ rực toàn thân trên toàn sân
+    if allow_hitflash and mask_tpl is not None and mask_tpl.size > 0 and scan_crop.ndim == 3:
+        hitflash_thresh = float(getattr(config, "ZOBO_SHAMAN_HITFLASH_TRACK_THRESHOLD", 0.54))
+        try:
+            scan_red = scan_crop[:, :, 2]
+            mask_gray = cv2.cvtColor(mask_tpl, cv2.COLOR_BGR2GRAY)
+            best_hf = ShamanMatch()
+            for cand_gray in (mask_gray, cv2.flip(mask_gray, 1)):
+                sc_hf, cx_hf, cy_hf, used_s = match_template_multiscale(scan_red, cand_gray, scales_b)
+                if sc_hf >= hitflash_thresh and sc_hf > best_hf.score:
+                    guard_r = max(24, int(mask_tpl.shape[1] * used_s * 1.35))
+                    if _check_hitflash_red_guard(scan_crop, cx_hf, cy_hf, guard_r):
+                        best_hf = ShamanMatch(
+                            found=True,
+                            cx=int(ox + cx_hf),
+                            cy=int(oy + cy_hf),
+                            score=sc_hf,
+                            scale=used_s,
+                            source="full_hitflash",
+                        )
+            if best_hf.found:
+                return best_hf
+        except cv2.error as exc:
+            logger.warning(f"Lỗi quét hit-flash toàn sân Zobo: {exc}")
 
     return ShamanMatch(found=False, score=best_raw_score, source="none")
 
@@ -1050,8 +1053,8 @@ def decide_zobo_action(
             state.unknown_since = now
         pause_sec = float(getattr(config, "ZOBO_UNKNOWN_SCREEN_PAUSE_SEC", 3.0))
         if (now - state.unknown_since) >= pause_sec:
-            return "SAFE_PAUSE", "Không nhận diện được màn hình Zobo > 3s -> Tạm dừng an toàn"
-        return "WAIT", "Đang chờ tải màn hình Zobo..."
+            return "SAFE_PAUSE", "Không thấy màn hình Zobo > 3s, tạm dừng"
+        return "WAIT", "Chờ tải màn hình Zobo..."
 
     state.unknown_since = 0.0
     target_tier = _target_tier_for_state(state)
@@ -1061,32 +1064,25 @@ def decide_zobo_action(
         state.reset_arena_tracking()
         if obs.arena_tier != target_tier:
             if target_tier == "1x":
-                return "LOBBY_SWITCH_TO_1X", f"Đang ở Lobby ({obs.arena_tier}) -> Chuyển về phòng 1×"
+                return "LOBBY_SWITCH_TO_1X", f"Lobby ({obs.arena_tier}) -> về phòng 1x"
             target_idx = _tier_to_dot_index(target_tier)
             if obs.lobby_dot_index >= 0 and obs.lobby_dot_count >= 4:
                 if target_idx >= obs.lobby_dot_count:
                     return (
                         "SAFE_PAUSE",
-                        f"Acc chưa mở khóa phòng {target_tier} (chỉ có {obs.lobby_dot_count} phòng) -> Tạm dừng an toàn!",
+                        f"Acc chưa mở phòng {target_tier} (chỉ có {obs.lobby_dot_count} phòng), tạm dừng",
                     )
                 if obs.lobby_dot_index > target_idx:
-                    return (
-                        "LOBBY_SWITCH_LEFT",
-                        f"Đang ở Lobby ({obs.arena_tier}) -> Lùi trái (<) về phòng {target_tier}",
-                    )
-                return (
-                    "LOBBY_SWITCH_RIGHT",
-                    f"Đang ở Lobby ({obs.arena_tier}) -> Tiến phải (>) sang phòng {target_tier}",
-                )
-            return "LOBBY_SWITCH_TO_200X", f"Đang ở Lobby ({obs.arena_tier}) -> Chuyển sang phòng {target_tier}"
-        return "LOBBY_START", f"Lobby đúng phòng {target_tier} -> Bấm Bắt Đầu Ngay"
+                    return "LOBBY_SWITCH_LEFT", f"Lobby ({obs.arena_tier}) -> lùi về {target_tier}"
+                return "LOBBY_SWITCH_RIGHT", f"Lobby ({obs.arena_tier}) -> sang {target_tier}"
+            return "LOBBY_SWITCH_TO_200X", f"Lobby ({obs.arena_tier}) -> sang {target_tier}"
+        return "LOBBY_START", f"Vào phòng {target_tier}"
 
     # 2. Đang ở ARENA — Nếu lỡ mở Popup Profile người chơi -> đóng ngay lập tức
     if obs.profile_popup_open:
-        return "DISMISS_PROFILE_POPUP", "Phát hiện Popup Profile người chơi -> Tự đóng ngay"
+        return "DISMISS_PROFILE_POPUP", "Đóng popup"
 
     # Kiểm tra đúng loại phòng trước khi cho phép làm bất cứ gì
-    # Lưu ý: 200× / 500× / 1000× trong Arena đều dùng chung nhãn cầu vồng ('200x')
     high_tiers = ("200x", "500x", "1000x")
     arena_matches_target = (
         obs.arena_tier == target_tier
@@ -1094,7 +1090,7 @@ def decide_zobo_action(
     )
     if not arena_matches_target:
         state.reset_arena_tracking()
-        return "EXIT_ARENA", f"Sai phòng ({obs.arena_tier} != {target_tier}) -> Thoát ngay về Lobby"
+        return "EXIT_ARENA", f"Nhầm phòng {obs.arena_tier} -> thoát"
 
     # 3. CHẾ ĐỘ FARM BUFF 1× (hoặc pha farm_1x của auto_full)
     if target_tier == "1x":
@@ -1106,56 +1102,51 @@ def decide_zobo_action(
             if elapsed_farm >= state.farm_duration_sec:
                 state.auto_goal = "hunt_200x"
                 state.reset_arena_tracking()
-                return "EXIT_ARENA", f"Đã farm 1× đủ {int(elapsed_farm)}s -> Thoát để chuyển sang 200×"
-        return "FARM_1X_TICK", "Farm Buff 1× (Bắn sân + Cuồng Nộ, không bấm Khóa Mục Tiêu)"
+                return "EXIT_ARENA", f"Farm 1x đủ {int(elapsed_farm)}s -> sang 200x"
+        return "FARM_1X_TICK", "Farm 1x"
 
     # 4. CHẾ ĐỘ SĂN SHAMAN 200× / 500× / 1000× / DRY-RUN 200×
     hunt_mult = _get_hunt_multiplier(state.submode)
-    # 4a. Đang trong pha chiến đấu với Shaman (MONITOR_FIGHT)
     if state.phase == "FIGHTING":
         elapsed_fire = now - state.fight_start_time
-        # Lớp ngắt 1: Chạm giới hạn thời gian bắn tối đa
         if elapsed_fire >= state.max_fire_sec:
             est_coins = estimate_zobo_coins_spent(elapsed_fire, state.use_enrage_200x, multiplier=hunt_mult)
             state.reset_arena_tracking()
             return (
                 "EXIT_ARENA",
-                f"Thoát Shaman sau {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) · Hết thời gian tối đa ({state.max_fire_sec:.1f}s)",
+                f"Hết giờ {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) -> thoát",
             )
 
-        # Lớp ngắt 2: Shaman biến mất / chết / bị KS (chỉ kích hoạt sau 1.0s đầu và mất dấu liên tục >= 0.95s)
         if obs.shaman.found:
             state.missing_frames = 0
             state.missing_since = 0.0
             state.last_shaman_pos = (obs.shaman.cx, obs.shaman.cy)
             state.last_shaman_scale = obs.shaman.scale
-            return "KEEP_FIRING_SHAMAN", f"Đang bắn Shaman ({elapsed_fire:.2f}s / {state.max_fire_sec:.1f}s)"
+            return "KEEP_FIRING_SHAMAN", f"Đang bắn Shaman ({elapsed_fire:.1f}s)"
 
         min_grace = float(getattr(config, "ZOBO_MIN_FIGHT_BEFORE_KS_CHECK_SEC", 1.00))
         if elapsed_fire < min_grace:
-            return "KEEP_FIRING_SHAMAN", f"Đang khóa bắn Shaman ({elapsed_fire:.2f}s)..."
+            return "KEEP_FIRING_SHAMAN", f"Đang bắn Shaman ({elapsed_fire:.1f}s)"
 
         state.missing_frames += 1
         if state.missing_since <= 0.0:
             state.missing_since = now
         miss_limit = int(getattr(config, "ZOBO_MISSING_FRAMES_TO_EXIT", 2))
-        miss_sec = float(getattr(config, "ZOBO_SHAMAN_MISSING_EXIT_SEC", 0.75))
+        miss_sec = float(getattr(config, "ZOBO_SHAMAN_MISSING_EXIT_SEC", 0.95))
         if state.missing_frames >= miss_limit and (now - state.missing_since) >= miss_sec:
             est_coins = estimate_zobo_coins_spent(elapsed_fire, state.use_enrage_200x, multiplier=hunt_mult)
             state.reset_arena_tracking()
             return (
                 "EXIT_ARENA",
-                f"Thoát Shaman sau {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) · Shaman chết / bị KS!",
+                f"Shaman chết/KS sau {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) -> thoát",
             )
-        return "KEEP_FIRING_SHAMAN", f"Tạm mất dấu Shaman ({now - state.missing_since:.2f}s/{miss_sec:.2f}s)"
+        return "KEEP_FIRING_SHAMAN", f"Tạm mất dấu Shaman ({now - state.missing_since:.1f}s)"
 
-    # 4b. Kiểm tra nếu auto_full hết Lock On -> chuyển mục tiêu về 1× farm trước
     if state.submode == "auto_full" and not obs.lockon_available:
         state.auto_goal = "farm_1x"
         state.reset_arena_tracking()
-        return "EXIT_ARENA", "Hết Khóa Mục Tiêu ở 200× -> Thoát về Lobby để farm 1×"
+        return "EXIT_ARENA", "Hết Lock On -> về 1x farm"
 
-    # 4c. Pha quét tìm Shaman (SCAN_SHAMAN — 0 xu)
     if state.phase != "SCANNING":
         state.phase = "SCANNING"
         state.scan_start_time = now
@@ -1170,27 +1161,20 @@ def decide_zobo_action(
             state.shaman_found_count += 1
             if state.submode == "dry_run":
                 state.reset_arena_tracking()
-                return (
-                    "EXIT_ARENA",
-                    f"[DRY-RUN 0 XU] Đã thấy Shaman ({obs.shaman.source}, score={obs.shaman.score:.2f}) -> Thoát!",
-                )
+                return "EXIT_ARENA", "[DRY-RUN] Thấy Shaman -> thoát (0 xu)"
             state.phase = "FIGHTING"
             state.fight_start_time = now
             state.missing_frames = 0
             state.shaman_fights_count += 1
-            return (
-                "ACTIVATE_AND_FIRE_SHAMAN",
-                f"Xác nhận Shaman ({obs.shaman.source}, score={obs.shaman.score:.2f}) -> Bật buff & Bắn!",
-            )
-        return "WAIT", f"Phát hiện Shaman ({state.shaman_confirm_count}/{confirm_needed}), đang xác nhận..."
+            return "ACTIVATE_AND_FIRE_SHAMAN", "Thấy Shaman -> bật buff & bắn"
+        return "WAIT", "Đang xác nhận Shaman..."
 
-    scan_limit = float(getattr(config, "ZOBO_SCAN_DURATION_SEC", 0.85))
+    scan_limit = float(getattr(config, "ZOBO_SCAN_DURATION_SEC", 3.50))
     if (now - state.scan_start_time) >= scan_limit:
         state.reset_arena_tracking()
-        score_hint = f" (max={obs.shaman.score:.2f})" if state.submode == "dry_run" else ""
-        return "EXIT_ARENA", f"Không thấy Shaman sau {scan_limit:.2f}s{score_hint} -> Thoát ngay (0 xu)"
+        return "EXIT_ARENA", f"Không thấy Shaman ({scan_limit:.1f}s) -> đổi phòng"
 
-    return "WAIT", f"Đang quét tìm Shaman trong {target_tier} (0 xu)..."
+    return "WAIT", f"Đang quét {target_tier}..."
 
 
 def run_zobo_loop(
@@ -1321,6 +1305,24 @@ def run_zobo_loop(
                     uipi_warned_ref=uipi_warned_ref,
                 )
 
+            def _wait_lobby_settled() -> None:
+                """Chờ chuyển cảnh thoát Arena về Lobby hiện xong hàng chấm chọn phòng (tránh đọc nhầm 'other')."""
+                if _sleep_check(float(getattr(config, "ZOBO_EXIT_WAIT_SEC", 0.55)), stop_event):
+                    return
+                exit_deadline = time.time() + float(getattr(config, "ZOBO_LOBBY_EXIT_MAX_WAIT_SEC", 2.50))
+                while time.time() < exit_deadline and not stop_event.is_set():
+                    wf = safe_grab(sct, {"left": vx, "top": vy, "width": vw, "height": vh})
+                    if wf is not None and wf.size > 0:
+                        w_obs = analyze_zobo_frame(wf, templates, scan_shaman=False)
+                        if w_obs.screen == "lobby":
+                            _sleep_check(
+                                float(getattr(config, "ZOBO_LOBBY_SETTLE_AFTER_EXIT_SEC", 0.35)),
+                                stop_event,
+                            )
+                            return
+                    if _sleep_check(0.12, stop_event):
+                        return
+
             def _z_exit_arena(desc: str, force_fallback: bool = False) -> None:
                 exit_x = float(getattr(config, "ZOBO_ARENA_EXIT_X", 0.500))
                 exit_y = float(getattr(config, "ZOBO_ARENA_EXIT_Y", 0.950))
@@ -1328,10 +1330,9 @@ def run_zobo_loop(
                     ok = _z_tap(exit_x, exit_y, desc=desc, cb=log_cb, fast=True)
                     if ok or eff_click != "win32_bg":
                         return
-                # Cơ chế an toàn cắt lỗ xu: nếu win32_bg thất bại khi thoát phòng -> fallback ADB hoặc Chuột ngay
                 fb_mode = "adb" if (adb is not None and adb.active_serial) else "mouse"
-                log_cb(f"[An toàn xu] Win32 Ngầm thoát phòng không phản hồi -> Fallback sang {fb_mode.upper()}!")
-                _tap_point(fb_mode, adb, vp, exit_x, exit_y, desc=f"{desc} (Fallback)", log_cb=log_cb, fast=True)
+                log_cb(f"Win32 thoát phòng không ăn -> chuyển sang {fb_mode.upper()}")
+                _tap_point(fb_mode, adb, vp, exit_x, exit_y, desc=desc, log_cb=log_cb, fast=True)
 
             # Tối ưu siêu tốc: khi đang bắn Shaman ở MSS -> chỉ chụp Local ROI quanh Shaman (~15-30ms)
             if (
@@ -1342,12 +1343,10 @@ def run_zobo_loop(
                 elapsed_fire = now - state.fight_start_time
                 if elapsed_fire >= state.max_fire_sec:
                     est_coins = estimate_zobo_coins_spent(elapsed_fire, state.use_enrage_200x, multiplier=hunt_mult)
-                    log_cb(
-                        f"Thoát Shaman sau {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) · Hết thời gian tối đa!"
-                    )
-                    _z_exit_arena("Thoát Arena (Hết giờ)")
+                    log_cb(f"Hết giờ {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) -> thoát")
+                    _z_exit_arena("Thoát Arena")
                     state.reset_arena_tracking()
-                    _sleep_check(float(getattr(config, "ZOBO_EXIT_WAIT_SEC", 0.55)), stop_event)
+                    _wait_lobby_settled()
                     continue
 
                 vp_s = _zobo_vp_scale(vw)
@@ -1375,10 +1374,10 @@ def run_zobo_loop(
                         break
                     continue
 
-                # Local ROI trượt -> quét nhanh toàn sân 1 phát để xem Shaman đi xa hoặc có con thứ 2 không
+                # Local ROI trượt -> quét nhanh toàn sân (bật cả hit-flash đỏ để không trượt lúc Shaman dính đạn)
                 full_bgr = safe_grab(sct, {"left": vx, "top": vy, "width": vw, "height": vh})
                 full_match = (
-                    detect_shaman_full(full_bgr, templates)
+                    detect_shaman_full(full_bgr, templates, allow_hitflash=True)
                     if (full_bgr is not None and full_bgr.size > 0)
                     else ShamanMatch()
                 )
@@ -1387,12 +1386,11 @@ def run_zobo_loop(
                     state.missing_since = 0.0
                     state.last_shaman_pos = (full_match.cx, full_match.cy)
                     state.last_shaman_scale = full_match.scale
-                    # Nếu con mới ở xa vị trí cũ -> tap chuyển mục tiêu
-                    if abs(full_match.cx - lx) > local_half or abs(full_match.cy - ly) > local_half:
+                    if abs(full_match.cx - lx) > eff_local_half or abs(full_match.cy - ly) > eff_local_half:
                         _z_tap_px(
                             full_match.cx,
                             full_match.cy,
-                            desc="Chuyển mục tiêu Shaman #2",
+                            desc="Chuyển mục tiêu Shaman",
                             fast=True,
                         )
                     if _sleep_check(poll_fight, stop_event):
@@ -1409,15 +1407,13 @@ def run_zobo_loop(
                 if state.missing_since <= 0.0:
                     state.missing_since = now
                 miss_limit = int(getattr(config, "ZOBO_MISSING_FRAMES_TO_EXIT", 2))
-                miss_sec = float(getattr(config, "ZOBO_SHAMAN_MISSING_EXIT_SEC", 0.75))
+                miss_sec = float(getattr(config, "ZOBO_SHAMAN_MISSING_EXIT_SEC_MSS", 1.80))
                 if state.missing_frames >= miss_limit and (now - state.missing_since) >= miss_sec:
                     est_coins = estimate_zobo_coins_spent(elapsed_fire, state.use_enrage_200x, multiplier=hunt_mult)
-                    log_cb(
-                        f"Thoát Shaman sau {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) · Shaman chết / bị KS!"
-                    )
-                    _z_exit_arena("Thoát Arena siêu tốc (KS/Kill)")
+                    log_cb(f"Shaman chết/KS sau {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) -> thoát")
+                    _z_exit_arena("Thoát Arena")
                     state.reset_arena_tracking()
-                    _sleep_check(float(getattr(config, "ZOBO_EXIT_WAIT_SEC", 1.25)), stop_event)
+                    _wait_lobby_settled()
                     continue
 
                 if _sleep_check(poll_fight, stop_event):
@@ -1524,10 +1520,10 @@ def run_zobo_loop(
             elif action == "EXIT_ARENA":
                 win32_exit_streak += 1
                 force_fb = eff_click == "win32_bg" and win32_exit_streak >= 2
-                _z_exit_arena("Bấm X thoát về Lobby", force_fallback=force_fb)
+                _z_exit_arena("Thoát Arena", force_fallback=force_fb)
                 if force_fb:
                     win32_exit_streak = 0
-                _sleep_check(float(getattr(config, "ZOBO_EXIT_WAIT_SEC", 0.55)), stop_event)
+                _wait_lobby_settled()
 
             elif action == "FARM_1X_TICK":
                 target = detect_densest_zobo_target(frame)
