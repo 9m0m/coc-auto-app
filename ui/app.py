@@ -849,9 +849,17 @@ class AutoApp(ctk.CTk):
             self.lbl_mode_hint.configure(text=f"{click_txt} · Không che/thu nhỏ giả lập")
         elif self.selected_mode == "zobo":
             if self.zobo_submode == "farm_1x":
-                tip = "Khuyên dùng ADB chạy ngầm (không chiếm chuột) · MSS sẽ chiếm chuột"
+                tip = (
+                    "MSS + Win32 Ngầm (không chiếm chuột, không che giả lập) · Chọn ADB nếu muốn thu nhỏ/che game"
+                    if self.capture_mode == "mss"
+                    else "ADB chạy ngầm (không chiếm chuột, thu nhỏ/che giả lập vẫn chạy)"
+                )
             elif self.zobo_submode in ("hunt_200x", "hunt_500x", "hunt_1000x"):
-                tip = "Khuyên dùng MSS (chiếm chuột, thoát nhanh ~0.12s khi Shaman chết/KS)"
+                tip = (
+                    "Khuyên dùng MSS + Win32 Ngầm (không chiếm chuột, thoát nhanh ~0.12s khi KS/Kill)"
+                    if self.capture_mode == "mss"
+                    else "ADB chạy ngầm (thu nhỏ/che game vẫn chạy, nhưng thoát phòng trễ ~300ms)"
+                )
             else:
                 tip = "Chỉ ra vào 200× quét Shaman & ghi log · Không bắn, không tốn xu"
             self.lbl_mode_hint.configure(text=tip)
@@ -1395,7 +1403,11 @@ class AutoApp(ctk.CTk):
         self.lbl_details.configure(text=details)
 
     def test_single_click(self) -> None:
-        if self.selected_mode == "fishing" and self.fishing_click_mode == "win32_bg":
+        use_win32_test = (
+            (self.selected_mode == "fishing" and self.fishing_click_mode == "win32_bg")
+            or (self.selected_mode == "zobo" and self.capture_mode == "mss")
+        )
+        if use_win32_test:
             if self.selected_hwnd is None:
                 self.log("[Lỗi] Chưa chọn Cửa sổ giả lập để test click ngầm Win32.")
                 return
@@ -1484,7 +1496,10 @@ class AutoApp(ctk.CTk):
             return
 
         mode = self.selected_mode
-        needs_adb = not (mode == "fishing" and self.fishing_click_mode in ("win32_bg", "mouse"))
+        needs_adb = not (
+            (mode == "fishing" and self.fishing_click_mode in ("win32_bg", "mouse"))
+            or (mode == "zobo" and self.capture_mode == "mss")
+        )
         if needs_adb and not self.adb.active_serial:
             self.log("[Lỗi] Chưa kết nối được ADB. Bấm 'Quét lại' hoặc chọn Cổng ADB để thử.")
             return
@@ -1516,7 +1531,11 @@ class AutoApp(ctk.CTk):
         conn_info = (
             f"ADB: {self.adb.active_serial}"
             if needs_adb
-            else ("Win32 Ngầm" if self.fishing_click_mode == "win32_bg" else "Chuột 0.02s")
+            else (
+                "Win32 Ngầm"
+                if (mode == "zobo" or self.fishing_click_mode == "win32_bg")
+                else "Chuột 0.02s"
+            )
         )
         self.log(f"Bắt đầu: {mode_names.get(mode, mode)} · {conn_info}")
 
@@ -1557,11 +1576,12 @@ class AutoApp(ctk.CTk):
                         self.stop_event,
                         self.log,
                         capture_mode=self.capture_mode,
-                        click_mode="mouse" if self.capture_mode == "mss" else "adb",
+                        click_mode="win32_bg" if self.capture_mode == "mss" else "adb",
                         submode=self.zobo_submode,
                         max_fire_sec=self.zobo_max_fire_sec,
                         use_enrage_200x=self.zobo_use_enrage,
                         use_enrage_1x=self.zobo_use_enrage,
+                        get_hwnd_func=lambda: self.selected_hwnd,
                     )
             except Exception as e:
                 self.log(f"[Lỗi tiến trình] {e}")

@@ -556,3 +556,75 @@ def post_background_click(
         return False, int(err)
 
     return True, 0
+
+
+def post_background_hold(
+    parent_hwnd: int,
+    screen_x: int,
+    screen_y: int,
+    hold_sec: float,
+    stop_event: Any,
+    jitter_px: int = 0,
+    expected_vp: Optional[Tuple[int, int, int, int]] = None,
+) -> Tuple[bool, int]:
+    """
+    Nhấn giữ chuột ngầm qua Win32 PostMessageW (không chiếm chuột, tự nhả ngay khi stop_event bật).
+    Luôn gửi WM_LBUTTONUP trong khối finally để không bao giờ kẹt trạng thái giữ chuột.
+    """
+    if _user32_bg is None or not parent_hwnd:
+        return False, -1
+
+    click_x = int(screen_x)
+    click_y = int(screen_y)
+    if jitter_px > 0:
+        click_x += random.randint(-jitter_px, jitter_px)
+        click_y += random.randint(-jitter_px, jitter_px)
+
+    target_hwnd = find_render_child_hwnd(parent_hwnd, expected_vp=expected_vp)
+    crect = wintypes.RECT()
+
+    def _convert_and_validate(hwnd_try: int) -> Optional[Tuple[int, int]]:
+        local_pt = wintypes.POINT(click_x, click_y)
+        if not _user32_bg.ScreenToClient(hwnd_try, ctypes.byref(local_pt)):
+            return None
+        if not _user32_bg.GetClientRect(hwnd_try, ctypes.byref(crect)):
+            return None
+        cw = crect.right - crect.left
+        ch = crect.bottom - crect.top
+        if cw <= 0 or ch <= 0:
+            return None
+        if 0 <= local_pt.x < cw and 0 <= local_pt.y < ch:
+            return int(local_pt.x), int(local_pt.y)
+        return None
+
+    client_coords = _convert_and_validate(target_hwnd)
+    if client_coords is None and target_hwnd != parent_hwnd:
+        target_hwnd = parent_hwnd
+        client_coords = _convert_and_validate(parent_hwnd)
+
+    if client_coords is None:
+        return False, -2
+
+    cx, cy = client_coords
+    lparam = _make_lparam(cx, cy)
+
+    ctypes.set_last_error(0)
+    _user32_bg.PostMessageW(target_hwnd, WM_MOUSEMOVE, 0, lparam)
+
+    ctypes.set_last_error(0)
+    ok_down = bool(_user32_bg.PostMessageW(target_hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam))
+    if not ok_down:
+        err = ctypes.get_last_error()
+        return False, int(err)
+
+    try:
+        deadline = time.time() + max(0.05, float(hold_sec))
+        while time.time() < deadline:
+            if stop_event is not None and stop_event.is_set():
+                break
+            time.sleep(0.03)
+    finally:
+        ctypes.set_last_error(0)
+        _user32_bg.PostMessageW(target_hwnd, WM_LBUTTONUP, 0, lparam)
+
+    return True, 0

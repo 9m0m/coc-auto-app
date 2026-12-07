@@ -776,6 +776,66 @@ class TestCodeQuality(unittest.TestCase):
         admin_warnings = [m for m in logs if "ERROR_ACCESS_DENIED" in m]
         self.assertEqual(len(admin_warnings), 1, "Cảnh báo UIPI chỉ được ghi 1 lần để tránh spam log")
 
+    def test_zobo_win32_bg_tap_and_hold(self):
+        """Kiểm tra Zobo _tap_point và _hold_point ở chế độ win32_bg và cảnh báo UIPI."""
+        import threading
+        from unittest import mock
+        from modules import zobo
+        from core import viewport
+
+        logs = []
+        uipi_warned = []
+        vp = (100, 100, 400, 700)
+
+        with mock.patch.object(zobo, "post_background_click", return_value=(True, 0)) as m_tap:
+            ok = zobo._tap_point(
+                "win32_bg",
+                None,
+                vp,
+                0.5,
+                0.95,
+                desc="Thoát Arena",
+                log_cb=logs.append,
+                fast=True,
+                hwnd=55555,
+                uipi_warned_ref=uipi_warned,
+            )
+            self.assertTrue(ok)
+            self.assertEqual(m_tap.call_count, 1)
+
+        with mock.patch.object(zobo, "post_background_hold", return_value=(True, 0)) as m_hold:
+            ok_h = zobo._hold_point(
+                "win32_bg",
+                None,
+                vp,
+                0.5,
+                0.5,
+                0.5,
+                threading.Event(),
+                hwnd=55555,
+                log_cb=logs.append,
+                uipi_warned_ref=uipi_warned,
+            )
+            self.assertTrue(ok_h)
+            self.assertEqual(m_hold.call_count, 1)
+
+        with mock.patch.object(
+            zobo, "post_background_click", return_value=(False, viewport.ERROR_ACCESS_DENIED)
+        ):
+            ok_fail = zobo._tap_point(
+                "win32_bg",
+                None,
+                vp,
+                0.5,
+                0.95,
+                log_cb=logs.append,
+                fast=True,
+                hwnd=55555,
+                uipi_warned_ref=uipi_warned,
+            )
+            self.assertFalse(ok_fail)
+        self.assertEqual(len([m for m in logs if "ERROR_ACCESS_DENIED" in m]), 1)
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestCodeQuality)

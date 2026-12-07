@@ -18,7 +18,12 @@ import numpy as np
 import assets
 import config
 from core.adb_manager import ADBManager
-from core.viewport import screen_to_android
+from core.viewport import (
+    screen_to_android,
+    post_background_click,
+    post_background_hold,
+    ERROR_ACCESS_DENIED,
+)
 from core.vision import create_capture_session, make_adb_viewport_getter, safe_grab
 
 logger = logging.getLogger(__name__)
@@ -150,6 +155,24 @@ def _sleep_check(seconds: float, stop_event: threading.Event) -> bool:
     return stop_event.is_set()
 
 
+def _warn_uipi_once(
+    err_code: int,
+    log_cb: Optional[Callable[[str], None]],
+    uipi_warned_ref: Optional[list],
+) -> None:
+    """Cảnh báo đúng 1 lần khi Windows chặn PostMessageW do lệch quyền Admin (UIPI)."""
+    if err_code != ERROR_ACCESS_DENIED or log_cb is None:
+        return
+    if uipi_warned_ref is None or not uipi_warned_ref:
+        log_cb(
+            "[Cảnh báo] Windows chặn click ngầm Win32 (ERROR_ACCESS_DENIED). "
+            "Hãy chạy COC AutoMaster bằng 'Run as Administrator' cùng quyền với giả lập, "
+            "hoặc chuyển Đọc ảnh sang 'Chạy ngầm (ADB)'."
+        )
+        if uipi_warned_ref is not None:
+            uipi_warned_ref.append(True)
+
+
 def _tap_point(
     click_mode: str,
     adb: ADBManager,
@@ -159,13 +182,34 @@ def _tap_point(
     desc: str = "",
     log_cb: Optional[Callable[[str], None]] = None,
     fast: bool = False,
-) -> None:
-    """Thực hiện chạm vào tọa độ tỉ lệ (rel_x, rel_y) bằng chuột siêu tốc hoặc ADB."""
+    hwnd: Optional[int] = None,
+    uipi_warned_ref: Optional[list] = None,
+) -> bool:
+    """Thực hiện chạm vào tọa độ tỉ lệ (rel_x, rel_y) bằng Win32 ngầm, chuột siêu tốc hoặc ADB."""
     vx, vy, vw, vh = vp
     rx = max(0.0, min(1.0, float(rel_x)))
     ry = max(0.0, min(1.0, float(rel_y)))
     sx = int(vx + vw * rx)
     sy = int(vy + vh * ry)
+
+    if click_mode == "win32_bg":
+        if hwnd:
+            hold = random.uniform(0.014, 0.024) if fast else random.uniform(0.045, 0.065)
+            jitter = int(getattr(config, "FISHING_WIN32_BG_JITTER_PX", 2))
+            ok, err_code = post_background_click(
+                hwnd,
+                sx,
+                sy,
+                hold_sec=hold,
+                jitter_px=jitter,
+                expected_vp=vp,
+            )
+            if ok:
+                if desc and log_cb:
+                    log_cb(f"-> [Win32 Ngầm] {desc} ({sx}, {sy})")
+                return True
+            _warn_uipi_once(err_code, log_cb, uipi_warned_ref)
+        return False
 
     if click_mode == "mouse" and user32 is not None:
         jx = sx + random.randint(-2, 2)
@@ -177,7 +221,7 @@ def _tap_point(
         user32.mouse_event(0x0004, 0, 0, 0, 0)
         if desc and log_cb:
             log_cb(f"-> [Chuột] {desc} ({jx}, {jy})")
-        return
+        return True
 
     if adb is not None and adb.active_serial:
         screen_sz = adb.screen_size or (720, 1280)
@@ -185,6 +229,9 @@ def _tap_point(
         if desc and log_cb:
             log_cb(f"-> [ADB] {desc} (Android: {ax}, {ay})")
         adb.tap(ax, ay)
+        return True
+
+    return False
 
 
 def _hold_point(
@@ -195,7 +242,10 @@ def _hold_point(
     rel_y: float,
     hold_sec: float,
     stop_event: threading.Event,
-) -> None:
+    hwnd: Optional[int] = None,
+    log_cb: Optional[Callable[[str], None]] = None,
+    uipi_warned_ref: Optional[list] = None,
+) -> bool:
     """Nhấn giữ liên tục tại tọa độ tỉ lệ (rel_x, rel_y) để bắn mượt ở 1× (tự nhả ngay khi bấm Dừng)."""
     vx, vy, vw, vh = vp
     rx = max(0.0, min(1.0, float(rel_x)))
@@ -203,6 +253,28 @@ def _hold_point(
     sx = int(vx + vw * rx)
     sy = int(vy + vh * ry)
     duration = max(0.2, float(hold_sec))
+
+    if click_mode == "win32_bg":
+        if hwnd:
+            jitter = int(getattr(config, "FISHING_WIN32_BG_JITTER_PX", 2))
+            ok, err_code = post_background_hold(
+                hwnd,
+                sx,
+                sy,
+                hold_sec=duration,
+                stop_event=stop_event,
+                jitter_px=jitter,
+                expected_vp=vp,
+            )
+            if ok:
+                return True
+            _warn_uipi_once(err_code, log_cb, uipi_warned_ref)
+        if adb is not None and adb.active_serial:
+            screen_sz = adb.screen_size or (720, 1280)
+            ax, ay = screen_to_android(sx, sy, vp, screen_sz)
+            adb.swipe(ax, ay, ax, ay, duration_ms=int(duration * 1000))
+            return True
+        return False
 
     if click_mode == "mouse" and user32 is not None:
         user32.SetCursorPos(int(sx), int(sy))
@@ -215,12 +287,15 @@ def _hold_point(
                 time.sleep(0.03)
         finally:
             user32.mouse_event(0x0004, 0, 0, 0, 0)  # Luôn nhả chuột an toàn
-        return
+        return True
 
     if adb is not None and adb.active_serial:
         screen_sz = adb.screen_size or (720, 1280)
         ax, ay = screen_to_android(sx, sy, vp, screen_sz)
         adb.swipe(ax, ay, ax, ay, duration_ms=int(duration * 1000))
+        return True
+
+    return False
 
 
 def _tap_pixel(
@@ -232,15 +307,28 @@ def _tap_pixel(
     desc: str = "",
     log_cb: Optional[Callable[[str], None]] = None,
     fast: bool = False,
-) -> None:
+    hwnd: Optional[int] = None,
+    uipi_warned_ref: Optional[list] = None,
+) -> bool:
     """Thực hiện chạm vào tọa độ pixel cục bộ trong khung viewport."""
     vx, vy, vw, vh = vp
     if vw <= 0 or vh <= 0:
-        return
+        return False
     rel_x = max(0.0, min(1.0, float(px) / float(vw)))
     rel_y = max(0.0, min(1.0, float(py) / float(vh)))
     rel_x, rel_y = clamp_away_from_pedestals(rel_x, rel_y)
-    _tap_point(click_mode, adb, vp, rel_x, rel_y, desc=desc, log_cb=log_cb, fast=fast)
+    return _tap_point(
+        click_mode,
+        adb,
+        vp,
+        rel_x,
+        rel_y,
+        desc=desc,
+        log_cb=log_cb,
+        fast=fast,
+        hwnd=hwnd,
+        uipi_warned_ref=uipi_warned_ref,
+    )
 
 
 def clamp_away_from_pedestals(rel_x: float, rel_y: float) -> Tuple[float, float]:
@@ -1116,8 +1204,9 @@ def run_zobo_loop(
     max_fire_sec: Optional[float] = None,
     use_enrage_200x: Optional[bool] = None,
     use_enrage_1x: Optional[bool] = None,
+    get_hwnd_func: Optional[Callable[[], Optional[int]]] = None,
 ) -> None:
-    """Vòng lặp chạy chính của Auto Zobo Shooter (hỗ trợ MSS siêu tốc & ADB chạy ngầm)."""
+    """Vòng lặp chạy chính của Auto Zobo Shooter (hỗ trợ MSS + Win32 Ngầm & ADB chạy ngầm)."""
     templates = load_zobo_templates()
     if not templates:
         log_cb("Lỗi: Không tải được template Zobo Shooter từ assets.py!")
@@ -1151,6 +1240,8 @@ def run_zobo_loop(
     sct = create_capture_session(adb, capture_mode=capture_mode)
     vp_getter = make_adb_viewport_getter(sct, adb) if capture_mode == "adb" else get_vp_func
     eff_click = "adb" if capture_mode == "adb" else click_mode
+    uipi_warned_ref: list = []
+    win32_exit_streak = 0
 
     mode_names = {
         "dry_run": "Test 200× (0 xu)",
@@ -1160,13 +1251,19 @@ def run_zobo_loop(
         "hunt_1000x": "Săn Shaman 1000×",
         "auto_full": "Auto Đầy Đủ (1× ↔ 200×)",
     }
+    click_labels = {
+        "win32_bg": "Win32 Ngầm",
+        "mouse": "Chuột",
+        "adb": "ADB",
+    }
     hunt_mult = _get_hunt_multiplier(submode)
     is_hunt_mode = submode in ("hunt_200x", "hunt_500x", "hunt_1000x")
     enrage_label = "Tự bật" if (enrage_1x if submode == "farm_1x" else enrage_200x) else "Tắt"
     extra_info = f" | Bắn tối đa: {fire_cap:.1f}s" if is_hunt_mode else ""
     log_cb(
         f"Bắt đầu Auto Zobo [{mode_names.get(submode, submode)}] | "
-        f"Đọc ảnh: {capture_mode.upper()} | Cuồng Nộ: {enrage_label}{extra_info}"
+        f"Đọc ảnh: {capture_mode.upper()} | Thao tác: {click_labels.get(eff_click, eff_click)} | "
+        f"Cuồng Nộ: {enrage_label}{extra_info}"
     )
 
     last_log_reason = ""
@@ -1187,7 +1284,54 @@ def run_zobo_loop(
                 continue
 
             vx, vy, vw, vh = vp
+            cur_hwnd = get_hwnd_func() if get_hwnd_func is not None else None
             now = time.time()
+
+            def _z_tap(
+                rx: float,
+                ry: float,
+                desc: str = "",
+                cb: Optional[Callable[[str], None]] = log_cb,
+                fast: bool = False,
+            ) -> bool:
+                return _tap_point(
+                    eff_click,
+                    adb,
+                    vp,
+                    rx,
+                    ry,
+                    desc=desc,
+                    log_cb=cb,
+                    fast=fast,
+                    hwnd=cur_hwnd,
+                    uipi_warned_ref=uipi_warned_ref,
+                )
+
+            def _z_tap_px(px: int, py: int, desc: str = "", fast: bool = False) -> bool:
+                return _tap_pixel(
+                    eff_click,
+                    adb,
+                    vp,
+                    px,
+                    py,
+                    desc=desc,
+                    log_cb=log_cb,
+                    fast=fast,
+                    hwnd=cur_hwnd,
+                    uipi_warned_ref=uipi_warned_ref,
+                )
+
+            def _z_exit_arena(desc: str, force_fallback: bool = False) -> None:
+                exit_x = float(getattr(config, "ZOBO_ARENA_EXIT_X", 0.500))
+                exit_y = float(getattr(config, "ZOBO_ARENA_EXIT_Y", 0.950))
+                if not force_fallback:
+                    ok = _z_tap(exit_x, exit_y, desc=desc, cb=log_cb, fast=True)
+                    if ok or eff_click != "win32_bg":
+                        return
+                # Cơ chế an toàn cắt lỗ xu: nếu win32_bg thất bại khi thoát phòng -> fallback ADB hoặc Chuột ngay
+                fb_mode = "adb" if (adb is not None and adb.active_serial) else "mouse"
+                log_cb(f"[An toàn xu] Win32 Ngầm thoát phòng không phản hồi -> Fallback sang {fb_mode.upper()}!")
+                _tap_point(fb_mode, adb, vp, exit_x, exit_y, desc=f"{desc} (Fallback)", log_cb=log_cb, fast=True)
 
             # Tối ưu siêu tốc: khi đang bắn Shaman ở MSS -> chỉ chụp Local ROI quanh Shaman (~15-30ms)
             if (
@@ -1201,16 +1345,7 @@ def run_zobo_loop(
                     log_cb(
                         f"Thoát Shaman sau {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) · Hết thời gian tối đa!"
                     )
-                    _tap_point(
-                        eff_click,
-                        adb,
-                        vp,
-                        getattr(config, "ZOBO_ARENA_EXIT_X", 0.500),
-                        getattr(config, "ZOBO_ARENA_EXIT_Y", 0.950),
-                        desc="Thoát Arena (Hết giờ)",
-                        log_cb=log_cb,
-                        fast=True,
-                    )
+                    _z_exit_arena("Thoát Arena (Hết giờ)")
                     state.reset_arena_tracking()
                     _sleep_check(float(getattr(config, "ZOBO_EXIT_WAIT_SEC", 0.55)), stop_event)
                     continue
@@ -1254,14 +1389,10 @@ def run_zobo_loop(
                     state.last_shaman_scale = full_match.scale
                     # Nếu con mới ở xa vị trí cũ -> tap chuyển mục tiêu
                     if abs(full_match.cx - lx) > local_half or abs(full_match.cy - ly) > local_half:
-                        _tap_pixel(
-                            eff_click,
-                            adb,
-                            vp,
+                        _z_tap_px(
                             full_match.cx,
                             full_match.cy,
                             desc="Chuyển mục tiêu Shaman #2",
-                            log_cb=log_cb,
                             fast=True,
                         )
                     if _sleep_check(poll_fight, stop_event):
@@ -1284,16 +1415,7 @@ def run_zobo_loop(
                     log_cb(
                         f"Thoát Shaman sau {elapsed_fire:.1f}s (~{est_coins / 1000.0:.1f}K xu) · Shaman chết / bị KS!"
                     )
-                    _tap_point(
-                        eff_click,
-                        adb,
-                        vp,
-                        getattr(config, "ZOBO_ARENA_EXIT_X", 0.500),
-                        getattr(config, "ZOBO_ARENA_EXIT_Y", 0.950),
-                        desc="Thoát Arena siêu tốc (KS/Kill)",
-                        log_cb=log_cb,
-                        fast=True,
-                    )
+                    _z_exit_arena("Thoát Arena siêu tốc (KS/Kill)")
                     state.reset_arena_tracking()
                     _sleep_check(float(getattr(config, "ZOBO_EXIT_WAIT_SEC", 1.25)), stop_event)
                     continue
@@ -1317,20 +1439,20 @@ def run_zobo_loop(
                 log_cb(reason)
                 last_log_reason = reason
 
+            if action != "EXIT_ARENA":
+                win32_exit_streak = 0
+
             if action == "DISMISS_PROFILE_POPUP":
                 # Nếu popup xuất hiện ngay sau khi bấm Cuồng Nộ -> tức là Cuồng Nộ đã hết (x0), nghỉ 45s mới thử lại
                 if state.last_enrage_time > 0.0 and (now - state.last_enrage_time) <= 2.0:
                     empty_cd = float(getattr(config, "ZOBO_ENRAGE_EMPTY_COOLDOWN_SEC", 45.0))
                     state.enrage_retry_after = now + empty_cd
                     log_cb(f"Cuồng Nộ đã hết (x0) -> Đóng thông báo & tạm nghỉ bấm Cuồng Nộ {int(empty_cd)}s")
-                _tap_point(
-                    eff_click,
-                    adb,
-                    vp,
-                    getattr(config, "ZOBO_PROFILE_DISMISS_X", 0.860),
-                    getattr(config, "ZOBO_PROFILE_DISMISS_Y", 0.340),
+                _z_tap(
+                    float(getattr(config, "ZOBO_PROFILE_DISMISS_X", 0.860)),
+                    float(getattr(config, "ZOBO_PROFILE_DISMISS_Y", 0.340)),
                     desc="Đóng Popup / Tooltip",
-                    log_cb=log_cb,
+                    cb=log_cb,
                     fast=True,
                 )
                 _sleep_check(0.25, stop_event)
@@ -1339,42 +1461,23 @@ def run_zobo_loop(
                 arrow_pos = detect_lobby_arrow(frame, "left")
                 tap_x = arrow_pos[0] if arrow_pos is not None else float(getattr(config, "ZOBO_LOBBY_PREV_X", 0.130))
                 tap_y = arrow_pos[1] if arrow_pos is not None else float(getattr(config, "ZOBO_LOBBY_PREV_Y", 0.595))
-                _tap_point(
-                    eff_click,
-                    adb,
-                    vp,
-                    tap_x,
-                    tap_y,
-                    desc="Chuyển phòng trái (<)",
-                    log_cb=None,
-                )
+                _z_tap(tap_x, tap_y, desc="Chuyển phòng trái (<)", cb=None)
                 _sleep_check(float(getattr(config, "ZOBO_LOBBY_SWITCH_STEP_DELAY_SEC", 0.25)), stop_event)
 
             elif action in ("LOBBY_SWITCH_TO_200X", "LOBBY_SWITCH_RIGHT"):
                 arrow_pos = detect_lobby_arrow(frame, "right")
                 tap_x = arrow_pos[0] if arrow_pos is not None else float(getattr(config, "ZOBO_LOBBY_NEXT_X", 0.860))
                 tap_y = arrow_pos[1] if arrow_pos is not None else float(getattr(config, "ZOBO_LOBBY_NEXT_Y", 0.595))
-                _tap_point(
-                    eff_click,
-                    adb,
-                    vp,
-                    tap_x,
-                    tap_y,
-                    desc="Chuyển phòng phải (>)",
-                    log_cb=None,
-                )
+                _z_tap(tap_x, tap_y, desc="Chuyển phòng phải (>)", cb=None)
                 _sleep_check(float(getattr(config, "ZOBO_LOBBY_SWITCH_STEP_DELAY_SEC", 0.25)), stop_event)
 
             elif action == "LOBBY_START":
                 state.hops_count += 1
-                _tap_point(
-                    eff_click,
-                    adb,
-                    vp,
-                    getattr(config, "ZOBO_LOBBY_START_X", 0.540),
-                    getattr(config, "ZOBO_LOBBY_START_Y", 0.945),
+                _z_tap(
+                    float(getattr(config, "ZOBO_LOBBY_START_X", 0.540)),
+                    float(getattr(config, "ZOBO_LOBBY_START_Y", 0.945)),
                     desc=f"Vào Arena (Lượt #{state.hops_count})",
-                    log_cb=log_cb,
+                    cb=log_cb,
                 )
                 # Chờ game load xong vào Arena (tối đa 2.8s) để tránh click đúp nút Bắt Đầu Ngay / > lúc đang chuyển cảnh
                 if _sleep_check(float(getattr(config, "ZOBO_ARENA_ENTER_WAIT_SEC", 0.45)), stop_event):
@@ -1401,56 +1504,29 @@ def run_zobo_loop(
                 if state.use_enrage_200x:
                     ex_rel = obs.enrage_pos[0] if obs.enrage_pos is not None else float(getattr(config, "ZOBO_ENRAGE_BTN_X", 0.905))
                     ey_rel = obs.enrage_pos[1] if obs.enrage_pos is not None else float(getattr(config, "ZOBO_ENRAGE_BTN_Y", 0.725))
-                    _tap_point(
-                        eff_click,
-                        adb,
-                        vp,
-                        ex_rel,
-                        ey_rel,
-                        desc=f"Bật Cuồng Nộ ({hunt_mult}×)",
-                        log_cb=log_cb,
-                        fast=False,
-                    )
+                    _z_tap(ex_rel, ey_rel, desc=f"Bật Cuồng Nộ ({hunt_mult}×)", cb=log_cb, fast=False)
                     _sleep_check(buff_delay, stop_event)
 
                 lx_rel = obs.lockon_pos[0] if obs.lockon_pos is not None else float(getattr(config, "ZOBO_LOCKON_BTN_X", 0.905))
                 ly_rel = obs.lockon_pos[1] if obs.lockon_pos is not None else float(getattr(config, "ZOBO_LOCKON_BTN_Y", 0.830))
-                _tap_point(
-                    eff_click,
-                    adb,
-                    vp,
-                    lx_rel,
-                    ly_rel,
-                    desc=f"Bật Khóa Mục Tiêu ({hunt_mult}×)",
-                    log_cb=log_cb,
-                    fast=False,
-                )
+                _z_tap(lx_rel, ly_rel, desc=f"Bật Khóa Mục Tiêu ({hunt_mult}×)", cb=log_cb, fast=False)
                 _sleep_check(buff_delay, stop_event)
                 if state.last_shaman_pos is not None:
-                    _tap_pixel(
-                        eff_click,
-                        adb,
-                        vp,
+                    _z_tap_px(
                         state.last_shaman_pos[0],
                         state.last_shaman_pos[1],
                         desc="Khóa & Bắn Shaman Boss",
-                        log_cb=log_cb,
                         fast=True,
                     )
                 state.fight_start_time = time.time()
                 _sleep_check(poll_fight, stop_event)
 
             elif action == "EXIT_ARENA":
-                _tap_point(
-                    eff_click,
-                    adb,
-                    vp,
-                    getattr(config, "ZOBO_ARENA_EXIT_X", 0.500),
-                    getattr(config, "ZOBO_ARENA_EXIT_Y", 0.950),
-                    desc="Bấm X thoát về Lobby",
-                    log_cb=log_cb,
-                    fast=True,
-                )
+                win32_exit_streak += 1
+                force_fb = eff_click == "win32_bg" and win32_exit_streak >= 2
+                _z_exit_arena("Bấm X thoát về Lobby", force_fallback=force_fb)
+                if force_fb:
+                    win32_exit_streak = 0
                 _sleep_check(float(getattr(config, "ZOBO_EXIT_WAIT_SEC", 0.55)), stop_event)
 
             elif action == "FARM_1X_TICK":
@@ -1470,22 +1546,25 @@ def run_zobo_loop(
                 ):
                     ex_rel = obs.enrage_pos[0] if obs.enrage_pos is not None else float(getattr(config, "ZOBO_ENRAGE_BTN_X", 0.905))
                     ey_rel = obs.enrage_pos[1] if obs.enrage_pos is not None else float(getattr(config, "ZOBO_ENRAGE_BTN_Y", 0.725))
-                    _tap_point(
-                        eff_click,
-                        adb,
-                        vp,
-                        ex_rel,
-                        ey_rel,
-                        desc="Bật Cuồng Nộ (Farm 1×)",
-                        log_cb=log_cb,
-                    )
+                    _z_tap(ex_rel, ey_rel, desc="Bật Cuồng Nộ (Farm 1×)", cb=log_cb)
                     state.last_enrage_time = now
                     _sleep_check(0.08, stop_event)
 
                 # Nhấn giữ thẳng vào tâm cụm quái đông nhất (đã né 4 bệ người chơi, tuyệt đối không bấm Khóa Mục Tiêu)
                 safe_rx, safe_ry = clamp_away_from_pedestals(target_rx, target_ry)
                 hold_sec = float(getattr(config, "ZOBO_FARM_HOLD_SEC", 0.65))
-                _hold_point(eff_click, adb, vp, safe_rx, safe_ry, hold_sec, stop_event)
+                _hold_point(
+                    eff_click,
+                    adb,
+                    vp,
+                    safe_rx,
+                    safe_ry,
+                    hold_sec,
+                    stop_event,
+                    hwnd=cur_hwnd,
+                    log_cb=log_cb,
+                    uipi_warned_ref=uipi_warned_ref,
+                )
 
             elif action == "KEEP_FIRING_SHAMAN":
                 _sleep_check(poll_fight, stop_event)
