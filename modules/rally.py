@@ -77,8 +77,10 @@ def _adb_tap(adb: ADBManager, vp: Tuple[int, int, int, int], win_x: int, win_y: 
         hwnd = _win32_get_hwnd()
         if hwnd:
             jitter = int(getattr(config, "FISHING_WIN32_BG_JITTER_PX", 2))
+            hold_range = getattr(config, "WIN32_BG_TAP_HOLD_RANGE", (0.065, 0.085))
+            hold_sec = (float(hold_range[0]) + float(hold_range[1])) * 0.5
             ok, err_code = post_background_click(
-                hwnd, int(win_x), int(win_y), hold_sec=0.045, jitter_px=jitter, expected_vp=vp
+                hwnd, int(win_x), int(win_y), hold_sec=hold_sec, jitter_px=jitter, expected_vp=vp
             )
             if ok:
                 return

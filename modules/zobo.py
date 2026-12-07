@@ -190,7 +190,8 @@ def _tap_point(
 
     if click_mode == "win32_bg":
         if hwnd:
-            hold = random.uniform(0.014, 0.024) if fast else random.uniform(0.045, 0.065)
+            hold_range = getattr(config, "WIN32_BG_TAP_HOLD_RANGE", (0.065, 0.085))
+            hold = random.uniform(float(hold_range[0]), float(hold_range[1]))
             jitter = int(getattr(config, "FISHING_WIN32_BG_JITTER_PX", 2))
             ok, err_code = post_background_click(
                 hwnd,
@@ -537,7 +538,7 @@ def detect_lobby_dots(frame: np.ndarray) -> Tuple[int, int]:
         yx = float(np.mean(xs))
         yy = float(np.mean(ys))
         ch = dots_crop.shape[0]
-        band_half = max(14, int(18 * vp_s))
+        band_half = max(9, int(11 * vp_s))
         by1 = max(0, int(yy - band_half))
         by2 = min(ch, int(yy + band_half))
         dark_max = int(getattr(config, "ZOBO_LOBBY_DOT_DARK_VAL_MAX", 70))
@@ -546,15 +547,18 @@ def detect_lobby_dots(frame: np.ndarray) -> Tuple[int, int]:
         area_s = vp_s * vp_s
         min_d_area, max_d_area = max(15, int(20 * area_s)), int(1400 * area_s)
         min_d_bw, max_d_bw = max(5, int(6 * vp_s)), int(38 * vp_s)
+        max_dy = max(4.5, 5.5 * vp_s)
         dot_xs: List[float] = []
         for idx in range(1, num_l):
             area = int(stats[idx, cv2.CC_STAT_AREA])
             bw = int(stats[idx, cv2.CC_STAT_WIDTH])
             bh = int(stats[idx, cv2.CC_STAT_HEIGHT])
+            dy = abs((by1 + float(centroids[idx][1])) - yy)
             if (
                 min_d_area <= area <= max_d_area
                 and 0.55 <= (float(bw) / float(max(1, bh))) <= 1.75
                 and min_d_bw <= bw <= max_d_bw
+                and dy <= max_dy
             ):
                 dot_xs.append(float(centroids[idx][0]))
         dot_xs.sort()
