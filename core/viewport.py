@@ -6,6 +6,8 @@ Hỗ trợ ánh xạ tọa độ màn hình Windows sang tọa độ nội bộ 
 import os
 import re
 import sys
+import time
+import random
 import ctypes
 from ctypes import wintypes
 from typing import Optional, Tuple, List, Dict, Any
@@ -15,6 +17,31 @@ import config
 
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32
+
+# Handle user32 riêng bật use_last_error=True để bắt chính xác mã lỗi UIPI (ERROR_ACCESS_DENIED = 5)
+_user32_bg = ctypes.WinDLL("user32", use_last_error=True) if hasattr(ctypes, "WinDLL") else None
+if _user32_bg is not None:
+    _WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    _user32_bg.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    _user32_bg.PostMessageW.restype = wintypes.BOOL
+    _user32_bg.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+    _user32_bg.ScreenToClient.restype = wintypes.BOOL
+    _user32_bg.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    _user32_bg.GetClientRect.restype = wintypes.BOOL
+    _user32_bg.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    _user32_bg.GetWindowRect.restype = wintypes.BOOL
+    _user32_bg.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    _user32_bg.GetClassNameW.restype = ctypes.c_int
+    _user32_bg.IsWindowVisible.argtypes = [wintypes.HWND]
+    _user32_bg.IsWindowVisible.restype = wintypes.BOOL
+    _user32_bg.EnumChildWindows.argtypes = [wintypes.HWND, _WNDENUMPROC, wintypes.LPARAM]
+    _user32_bg.EnumChildWindows.restype = wintypes.BOOL
+
+WM_MOUSEMOVE: int = 0x0200
+WM_LBUTTONDOWN: int = 0x0201
+WM_LBUTTONUP: int = 0x0202
+MK_LBUTTON: int = 0x0001
+ERROR_ACCESS_DENIED: int = 5
 
 EMULATOR_PROCESS_KEYWORDS = [
     "nemuplayer", "mumuplayer", "mumu", "nemu",      # MuMu Player
@@ -366,3 +393,166 @@ def screen_to_android(
     android_x = int(rel_x * a_w)
     android_y = int(rel_y * a_h)
     return android_x, android_y
+
+
+def _get_window_class_name(hwnd: int) -> str:
+    """Lấy tên class Win32 của một HWND."""
+    if _user32_bg is None:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(256)
+        length = _user32_bg.GetClassNameW(hwnd, buf, 256)
+        return (buf.value or "").strip() if length > 0 else ""
+    except OSError:
+        return ""
+
+
+def _make_lparam(x: int, y: int) -> int:
+    """Đóng gói tọa độ client (x, y) thành LPARAM chuẩn Win32 (16-bit signed)."""
+    return ((int(y) & 0xFFFF) << 16) | (int(x) & 0xFFFF)
+
+
+def find_render_child_hwnd(
+    parent_hwnd: int,
+    expected_vp: Optional[Tuple[int, int, int, int]] = None,
+) -> int:
+    """
+    Tìm cửa sổ con (Child Render HWND) nhận input chuột của giả lập
+    (LDPlayer RenderWindow, BlueStacks PluginAndroid, MuMu nemuwin/subwin/Qt...).
+    Trả về parent_hwnd nếu không tìm thấy child phù hợp.
+    """
+    if _user32_bg is None or not parent_hwnd:
+        return parent_hwnd
+
+    pref_classes = [c.lower() for c in getattr(config, "FISHING_RENDER_CHILD_CLASSES", ())]
+    pref_titles = [t.lower() for t in getattr(config, "FISHING_RENDER_CHILD_TITLES", ())]
+
+    candidates: List[Tuple[int, int, int]] = []  # (priority_score, area, child_hwnd)
+    exp_w = expected_vp[2] if expected_vp is not None else 0
+    exp_h = expected_vp[3] if expected_vp is not None else 0
+
+    def _enum_cb(child_hwnd: int, _lparam: int) -> bool:
+        try:
+            if not _user32_bg.IsWindowVisible(child_hwnd):
+                return True
+            rect = wintypes.RECT()
+            if not _user32_bg.GetWindowRect(child_hwnd, ctypes.byref(rect)):
+                return True
+            cw = rect.right - rect.left
+            ch = rect.bottom - rect.top
+            if cw < 150 or ch < 200:
+                return True
+
+            cls_lower = _get_window_class_name(child_hwnd).lower()
+            title_lower = get_window_title_by_hwnd(child_hwnd).lower()
+            area = cw * ch
+
+            score = 0
+            for idx, p_cls in enumerate(pref_classes):
+                if p_cls == cls_lower or p_cls in cls_lower:
+                    score = max(score, 200 - idx * 10)
+                    break
+            for idx, p_title in enumerate(pref_titles):
+                if p_title == title_lower or p_title in title_lower:
+                    score = max(score, 180 - idx * 10)
+                    break
+
+            if exp_w > 0 and exp_h > 0:
+                dw = abs(cw - exp_w) / float(exp_w)
+                dh = abs(ch - exp_h) / float(exp_h)
+                if dw <= 0.15 and dh <= 0.15:
+                    score += 60
+                elif dw <= 0.30 and dh <= 0.30:
+                    score += 25
+
+            candidates.append((score, area, int(child_hwnd)))
+        except Exception:
+            return True
+        return True
+
+    try:
+        cb = _WNDENUMPROC(_enum_cb)
+        _user32_bg.EnumChildWindows(parent_hwnd, cb, 0)
+    except Exception:
+        return parent_hwnd
+
+    if not candidates:
+        return parent_hwnd
+
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return candidates[0][2]
+
+
+def post_background_click(
+    parent_hwnd: int,
+    screen_x: int,
+    screen_y: int,
+    hold_sec: float = 0.020,
+    jitter_px: int = 0,
+    expected_vp: Optional[Tuple[int, int, int, int]] = None,
+) -> Tuple[bool, int]:
+    """
+    Gửi click chuột ngầm qua Win32 PostMessageW trực tiếp vào Child Render HWND
+    mà không di chuyển con trỏ chuột người dùng (độ trễ ~1-5ms).
+
+    Trả về:
+        (True, 0) nếu gửi thành công.
+        (False, error_code) nếu thất bại (error_code == 5 là lỗi UIPI thiếu quyền Admin).
+    """
+    if _user32_bg is None or not parent_hwnd:
+        return False, -1
+
+    click_x = int(screen_x)
+    click_y = int(screen_y)
+    if jitter_px > 0:
+        click_x += random.randint(-jitter_px, jitter_px)
+        click_y += random.randint(-jitter_px, jitter_px)
+
+    target_hwnd = find_render_child_hwnd(parent_hwnd, expected_vp=expected_vp)
+    pt = wintypes.POINT(click_x, click_y)
+    crect = wintypes.RECT()
+
+    def _convert_and_validate(hwnd_try: int) -> Optional[Tuple[int, int]]:
+        local_pt = wintypes.POINT(click_x, click_y)
+        if not _user32_bg.ScreenToClient(hwnd_try, ctypes.byref(local_pt)):
+            return None
+        if not _user32_bg.GetClientRect(hwnd_try, ctypes.byref(crect)):
+            return None
+        cw = crect.right - crect.left
+        ch = crect.bottom - crect.top
+        if cw <= 0 or ch <= 0:
+            return None
+        if 0 <= local_pt.x < cw and 0 <= local_pt.y < ch:
+            return int(local_pt.x), int(local_pt.y)
+        return None
+
+    client_coords = _convert_and_validate(target_hwnd)
+    if client_coords is None and target_hwnd != parent_hwnd:
+        target_hwnd = parent_hwnd
+        client_coords = _convert_and_validate(parent_hwnd)
+
+    if client_coords is None:
+        return False, -2
+
+    cx, cy = client_coords
+    lparam = _make_lparam(cx, cy)
+
+    ctypes.set_last_error(0)
+    _user32_bg.PostMessageW(target_hwnd, WM_MOUSEMOVE, 0, lparam)
+
+    ctypes.set_last_error(0)
+    ok_down = bool(_user32_bg.PostMessageW(target_hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam))
+    if not ok_down:
+        err = ctypes.get_last_error()
+        return False, int(err)
+
+    if hold_sec > 0:
+        time.sleep(float(hold_sec))
+
+    ctypes.set_last_error(0)
+    ok_up = bool(_user32_bg.PostMessageW(target_hwnd, WM_LBUTTONUP, 0, lparam))
+    if not ok_up:
+        err = ctypes.get_last_error()
+        return False, int(err)
+
+    return True, 0

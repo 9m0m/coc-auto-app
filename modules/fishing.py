@@ -16,7 +16,7 @@ import numpy as np
 import mss
 
 import config
-from core.viewport import screen_to_android
+from core.viewport import screen_to_android, post_background_click, ERROR_ACCESS_DENIED
 from core.vision import safe_grab
 from core.adb_manager import ADBManager
 
@@ -93,6 +93,51 @@ def _adb_tap(
     adb.tap(ax, ay)
 
 
+def _win32_bg_tap(
+    hwnd: Optional[int],
+    vp: Tuple[int, int, int, int],
+    screen_x: int,
+    screen_y: int,
+    desc: str = "",
+    log_cb: Optional[Callable[[str], None]] = None,
+    is_fast: bool = False,
+    uipi_warned_ref: Optional[list] = None,
+) -> bool:
+    """Chạm ngầm siêu tốc qua Win32 PostMessageW trực tiếp vào Child Render HWND (không chiếm chuột)."""
+    if not hwnd:
+        return False
+
+    hold_range = (
+        getattr(config, "FISHING_WIN32_BG_FAST_HOLD_RANGE", (0.014, 0.022))
+        if is_fast
+        else getattr(config, "FISHING_WIN32_BG_TOUCH_HOLD_RANGE", (0.045, 0.065))
+    )
+    hold_sec = random.uniform(float(hold_range[0]), float(hold_range[1]))
+    jitter_px = int(getattr(config, "FISHING_WIN32_BG_JITTER_PX", 2))
+
+    if desc and log_cb and not is_fast:
+        log_cb(f"-> [Win32 Ngầm] {desc} ({screen_x}, {screen_y})")
+
+    ok, err_code = post_background_click(
+        hwnd,
+        screen_x,
+        screen_y,
+        hold_sec=hold_sec,
+        jitter_px=jitter_px,
+        expected_vp=vp,
+    )
+    if not ok and err_code == ERROR_ACCESS_DENIED and log_cb is not None:
+        if uipi_warned_ref is None or not uipi_warned_ref:
+            log_cb(
+                "[Cảnh báo] Windows chặn click ngầm Win32 (ERROR_ACCESS_DENIED). "
+                "Hãy chạy COC AutoMaster bằng 'Run as Administrator' cùng quyền với giả lập, "
+                "hoặc chuyển sang chế độ 'Chuột'."
+            )
+            if uipi_warned_ref is not None:
+                uipi_warned_ref.append(True)
+    return ok
+
+
 def _perform_tap(
     click_mode: str,
     adb: ADBManager,
@@ -102,9 +147,22 @@ def _perform_tap(
     desc: str = "",
     log_cb: Optional[Callable[[str], None]] = None,
     is_fast: bool = False,
+    hwnd: Optional[int] = None,
+    uipi_warned_ref: Optional[list] = None,
 ) -> None:
-    """Điều phối tap dựa theo click_mode: 'mouse' (Chuột siêu tốc) hoặc 'adb' (ADB ngầm)."""
-    if click_mode == "mouse":
+    """Điều phối tap dựa theo click_mode: 'win32_bg' (Ngầm Win32), 'mouse' (Chuột 0.02s), hoặc 'adb' (ADB ngầm)."""
+    if click_mode == "win32_bg":
+        _win32_bg_tap(
+            hwnd,
+            vp,
+            screen_x,
+            screen_y,
+            desc=desc,
+            log_cb=log_cb,
+            is_fast=is_fast,
+            uipi_warned_ref=uipi_warned_ref,
+        )
+    elif click_mode == "mouse":
         if is_fast:
             _mouse_fast_tap(screen_x, screen_y, jitter=True)
         else:
@@ -289,19 +347,30 @@ def detect_yellow_and_bobber(roi_img: np.ndarray) -> Tuple[Optional[Tuple[int, i
     yellow_mask = cv2.inRange(hsv, lower_yellow, upper_yellow)
     clean_yellow = cv2.morphologyEx(yellow_mask, cv2.MORPH_OPEN, kernel_yellow)
 
+    area_total = float(max(1, rw * rh))
+    margin_left = max(4, int(rw * getattr(config, "FISHING_SLIDER_MARGIN_LEFT_RATIO", 0.040)))
+    margin_right = max(4, int(rw * getattr(config, "FISHING_SLIDER_MARGIN_RIGHT_RATIO", 0.027)))
+    yellow_min_area = max(4.0, area_total * getattr(config, "FISHING_YELLOW_MIN_AREA_RATIO", 0.00028))
+    yellow_min_h = max(4, int(rh * getattr(config, "FISHING_YELLOW_MIN_H_RATIO", 0.085)))
+    yellow_max_w = max(40, int(rw * getattr(config, "FISHING_YELLOW_MAX_W_RATIO", 0.435)))
+    merge_gap = max(8, int(rw * getattr(config, "FISHING_YELLOW_MERGE_GAP_RATIO", 0.087)))
+    bobber_min_area = max(16.0, area_total * getattr(config, "FISHING_BOBBER_MIN_AREA_RATIO", 0.00140))
+    bobber_min_w = max(5, int(rw * getattr(config, "FISHING_BOBBER_MIN_W_RATIO", 0.030)))
+    bobber_min_h = max(4, int(rh * getattr(config, "FISHING_BOBBER_MIN_H_RATIO", 0.055)))
+
     yellow_range = None
     contours, _ = cv2.findContours(clean_yellow, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     valid_yellows = []
     for c in contours:
         area = cv2.contourArea(c)
-        if area >= 8:
+        if area >= yellow_min_area:
             x, y, w, h = cv2.boundingRect(c)
             # Cô lập không gian rãnh trượt:
             if y < int(0.25 * rh) or (y + h) > int(0.78 * rh):
                 continue
-            if x < 12 or (x + w) > rw - 8:
+            if x < margin_left or (x + w) > rw - margin_right:
                 continue
-            if h >= 10 and w <= config.YELLOW_MAX_WIDTH:
+            if h >= yellow_min_h and w <= yellow_max_w:
                 valid_yellows.append((x, x + w, area))
 
     if valid_yellows:
@@ -315,7 +384,7 @@ def detect_yellow_and_bobber(roi_img: np.ndarray) -> Tuple[Optional[Tuple[int, i
             right_box = max(main_box, second_box, key=lambda b: b[0])
             gap = right_box[0] - left_box[1]
             merged_width = right_box[1] - left_box[0]
-            if gap <= 26 and merged_width <= config.YELLOW_MAX_WIDTH:
+            if gap <= merge_gap and merged_width <= yellow_max_w:
                 yellow_range = (left_box[0], right_box[1])
             else:
                 yellow_range = (main_box[0], main_box[1])
@@ -334,13 +403,13 @@ def detect_yellow_and_bobber(roi_img: np.ndarray) -> Tuple[Optional[Tuple[int, i
     valid_reds = []
     for c in r_contours:
         area = cv2.contourArea(c)
-        if area >= 50:
+        if area >= bobber_min_area:
             x, y, w, h = cv2.boundingRect(c)
-            if w < 10 or h < 10:
+            if w < bobber_min_w or h < bobber_min_h:
                 continue
             if y < int(0.15 * rh) or (y + h) > int(0.85 * rh):
                 continue
-            if x < 12 or (x + w) > rw - 8:
+            if x < margin_left or (x + w) > rw - margin_right:
                 continue
             M = cv2.moments(c)
             if M["m00"] > 0:
@@ -356,22 +425,64 @@ def detect_yellow_and_bobber(roi_img: np.ndarray) -> Tuple[Optional[Tuple[int, i
     return yellow_range, bobber_x
 
 
+def _update_locked_yellow(
+    locked_yellow: Tuple[int, int],
+    new_yellow: Tuple[int, int],
+    slider_w: int,
+) -> Tuple[int, int]:
+    """
+    Cập nhật khung ô vàng đã khóa mà không bị phình to vô hạn khi ô vàng đổi vị trí.
+    - Nếu khung mới nằm gọn trong khung đã khóa (±edge_tol): phao đang che bớt 1 phần -> giữ nguyên khung khóa.
+    - Nếu cùng vị trí (dịch tâm nhỏ & IoU cao): cập nhật khung sạch mới mà không gộp min/max cộng dồn.
+    - Nếu ô vàng đã dịch chuyển sang vị trí mới: chuyển thẳng sang tọa độ mới.
+    """
+    l_start, l_end = locked_yellow
+    c_start, c_end = new_yellow
+    edge_tol = max(3, int(slider_w * 0.015))
+
+    # Trường hợp phao đỏ đang che bớt 1 phần của chính ô vàng đang khóa -> giữ nguyên khung đã khóa
+    if c_start >= (l_start - edge_tol) and c_end <= (l_end + edge_tol):
+        return (l_start, l_end)
+
+    l_center = (l_start + l_end) * 0.5
+    c_center = (c_start + c_end) * 0.5
+    max_shift = max(10.0, slider_w * float(getattr(config, "FISHING_YELLOW_LOCK_MAX_SHIFT_RATIO", 0.080)))
+    min_iou = float(getattr(config, "FISHING_YELLOW_LOCK_MIN_OVERLAP_RATIO", 0.45))
+
+    overlap = max(0, min(l_end, c_end) - max(l_start, c_start))
+    union = max(1, max(l_end, c_end) - min(l_start, c_start))
+    iou = overlap / float(union)
+
+    if abs(c_center - l_center) <= max_shift and iou >= min_iou:
+        return (c_start, c_end)
+
+    return (c_start, c_end)
+
+
 def run_fishing_loop(
     adb: ADBManager,
     get_vp_func: Callable[[], Optional[Tuple[int, int, int, int]]],
     stop_event: threading.Event,
     log_cb: Callable[[str], None],
     click_mode: str = "mouse",
+    get_hwnd_func: Optional[Callable[[], Optional[int]]] = None,
 ):
     """
     Vòng lặp chạy chính của Auto Câu Cá (FSM 4 bước + 2 Pha Minigame chuẩn 100%).
-    Hỗ trợ 2 cơ chế click độc lập:
-    - click_mode == 'mouse': Win32 mouse_event siêu tốc 0.02s mô phỏng tay người (Khuyên dùng, nhạy 100%).
-    - click_mode == 'adb': ADB Tap ngầm (Không chiếm chuột).
+    Hỗ trợ 3 cơ chế click độc lập:
+    - click_mode == 'win32_bg': Win32 PostMessageW ngầm siêu tốc (Không chiếm chuột, trễ ~1-5ms).
+    - click_mode == 'mouse': Win32 mouse_event siêu tốc 0.02s mô phỏng tay người.
+    - click_mode == 'adb': ADB Tap ngầm (Không chiếm chuột, trễ ~300ms).
     """
-    mode_name = "Chiếm chuột (0.02s)" if click_mode == "mouse" else "Click ảo (ADB ngầm)"
+    mode_labels = {
+        "win32_bg": "Ngầm siêu tốc (Win32)",
+        "mouse": "Chiếm chuột (0.02s)",
+        "adb": "Click ảo (ADB ngầm)",
+    }
+    mode_name = mode_labels.get(click_mode, "Click ảo (ADB ngầm)")
     log_cb(f"Khởi động Auto Câu Cá (Cơ chế: {mode_name})...")
     sct = mss.mss()
+    uipi_warned_ref: list = []
 
     state = "READY_TO_CAST"
     wait_ready_start = time.time()
@@ -391,6 +502,21 @@ def run_fishing_loop(
             continue
 
         gw_l, gw_t, gw_w, gw_h = vp
+        cur_hwnd = get_hwnd_func() if get_hwnd_func is not None else None
+
+        def _tap(sx: int, sy: int, desc: str = "", is_fast: bool = False) -> None:
+            _perform_tap(
+                click_mode,
+                adb,
+                vp,
+                sx,
+                sy,
+                desc=desc,
+                log_cb=log_cb,
+                is_fast=is_fast,
+                hwnd=cur_hwnd,
+                uipi_warned_ref=uipi_warned_ref,
+            )
 
         # Tọa độ nút câu thích ứng (Tự động thích nghi giữa BlueStacks, LDPlayer, Nox, MuMu)
         cur_btn_rel_x = adaptive_btn_rel_x if adaptive_btn_rel_x is not None else config.BUTTON_REL_X
@@ -508,7 +634,7 @@ def run_fishing_loop(
             is_bite = (det_col == "purple") or (purple_px > config.PURPLE_PX_THRESHOLD)
             if is_bite:
                 log_cb(f"[Phục hồi] Cá đang cắn ({det_area or purple_px}px tím) -> GIẬT CẦN!")
-                _perform_tap(click_mode, adb, vp, btn_screen_x, btn_screen_y, "Giật cần", log_cb, is_fast=True)
+                _tap(btn_screen_x, btn_screen_y, "Giật cần", is_fast=True)
                 if _sleep_check(0.35, stop_event):
                     break
                 state = "MINIGAME_SLIDER"
@@ -528,7 +654,7 @@ def run_fishing_loop(
             is_green = (det_col == "green") or (green_px > config.GREEN_PX_THRESHOLD)
             if is_green:
                 log_cb(f"[1/4] Thả cần ({green_px}px xanh)...")
-                _perform_tap(click_mode, adb, vp, btn_screen_x, btn_screen_y, "Nút quăng cần", log_cb)
+                _tap(btn_screen_x, btn_screen_y, "Nút quăng cần")
                 if _sleep_check(1.5, stop_event):
                     break
                 state = "WAITING_BITE"
@@ -544,11 +670,11 @@ def run_fishing_loop(
 
             if now - wait_ready_start > 1.5:
                 log_cb("[Giải phóng] Chạm giải phóng thẻ bài / popup tồn dư...")
-                _perform_tap(click_mode, adb, vp, card_screen_x, card_screen_y, "Giải phóng thẻ bài", log_cb)
+                _tap(card_screen_x, card_screen_y, "Giải phóng thẻ bài")
                 time.sleep(0.2)
-                _perform_tap(click_mode, adb, vp, card_screen_x, card_confirm_y, "Giải phóng xác nhận giữa", log_cb)
+                _tap(card_screen_x, card_confirm_y, "Giải phóng xác nhận giữa")
                 time.sleep(0.2)
-                _perform_tap(click_mode, adb, vp, claim_screen_x, claim_screen_y, "Giải phóng Nhận Ngay", log_cb)
+                _tap(claim_screen_x, claim_screen_y, "Giải phóng Nhận Ngay")
                 if _sleep_check(0.5, stop_event):
                     break
                 wait_ready_start = time.time()
@@ -630,7 +756,7 @@ def run_fishing_loop(
             is_bite = (det_col == "purple") or (purple_px > config.PURPLE_PX_THRESHOLD)
             if is_bite:
                 log_cb(f"[2/4] CÁ CẮN! ({det_area or purple_px}px tím) -> GIẬT CẦN!")
-                _perform_tap(click_mode, adb, vp, btn_screen_x, btn_screen_y, "Giật cần", log_cb, is_fast=True)
+                _tap(btn_screen_x, btn_screen_y, "Giật cần", is_fast=True)
                 if _sleep_check(0.35, stop_event):
                     break
                 state = "MINIGAME_SLIDER"
@@ -654,11 +780,11 @@ def run_fishing_loop(
                     no_rod_start = now
                 elif now - no_rod_start > 2.5:
                     log_cb("[Giải phóng] Mất cần > 2.5s -> Tự giải thoát popup...")
-                    _perform_tap(click_mode, adb, vp, card_screen_x, card_screen_y, "Giải phóng thẻ", log_cb)
+                    _tap(card_screen_x, card_screen_y, "Giải phóng thẻ")
                     time.sleep(0.2)
-                    _perform_tap(click_mode, adb, vp, card_screen_x, card_confirm_y, "Giải phóng xác nhận giữa", log_cb)
+                    _tap(card_screen_x, card_confirm_y, "Giải phóng xác nhận giữa")
                     time.sleep(0.2)
-                    _perform_tap(click_mode, adb, vp, claim_screen_x, claim_screen_y, "Giải phóng Nhận Ngay", log_cb)
+                    _tap(claim_screen_x, claim_screen_y, "Giải phóng Nhận Ngay")
                     state = "READY_TO_CAST"
                     wait_ready_start = time.time()
                     no_rod_start = 0.0
@@ -671,11 +797,11 @@ def run_fishing_loop(
             # Timeout an toàn > 18s
             if now - bite_wait_start > 18.0:
                 log_cb("[Timeout] Chờ cá cắn > 18s -> Tự giải phóng và thả lại...")
-                _perform_tap(click_mode, adb, vp, card_screen_x, card_screen_y, "Đóng thẻ tồn dư", log_cb)
+                _tap(card_screen_x, card_screen_y, "Đóng thẻ tồn dư")
                 time.sleep(0.2)
-                _perform_tap(click_mode, adb, vp, card_screen_x, card_confirm_y, "Xác nhận giữa tồn dư", log_cb)
+                _tap(card_screen_x, card_confirm_y, "Xác nhận giữa tồn dư")
                 time.sleep(0.2)
-                _perform_tap(click_mode, adb, vp, claim_screen_x, claim_screen_y, "Nhận Ngay tồn dư", log_cb)
+                _tap(claim_screen_x, claim_screen_y, "Nhận Ngay tồn dư")
                 state = "READY_TO_CAST"
                 wait_ready_start = time.time()
                 no_rod_start = 0.0
@@ -715,13 +841,21 @@ def run_fishing_loop(
                     continue
 
                 yellow_range, bobber_x = detect_yellow_and_bobber(s_bgr)
+                slider_w = max(1, int(s_bgr.shape[1]))
+                min_yellow_w = max(5, int(slider_w * float(getattr(config, "FISHING_YELLOW_MIN_W_RATIO", 0.025))))
+                max_bobber_jump = max(30, int(slider_w * float(getattr(config, "FISHING_BOBBER_MAX_JUMP_RATIO", 0.285))))
 
                 # Cập nhật thời gian nhìn thấy phao đỏ
                 if bobber_x is not None:
                     last_bobber_seen = cur_t
 
-                # Kiểm tra định kỳ nút Nhận Ngay mỗi 0.15s (kể cả khi phao chưa mất, đề phòng popup hiện đè)
-                if cur_t - last_claim_check > 0.15:
+                # Giãn tần suất chụp claim_box khi đang bám phao + ô vàng để tránh cắt ngang nhịp quét
+                claim_interval = (
+                    float(getattr(config, "FISHING_CLAIM_CHECK_INTERVAL_ACTIVE", 0.35))
+                    if (yellow_range is not None and bobber_x is not None)
+                    else float(getattr(config, "FISHING_CLAIM_CHECK_INTERVAL_IDLE", 0.15))
+                )
+                if cur_t - last_claim_check > claim_interval:
                     last_claim_check = cur_t
                     claim_bgr = safe_grab(sct, claim_box)
                     if claim_bgr is not None:
@@ -765,7 +899,7 @@ def run_fishing_loop(
                     if yellow_range is not None:
                         ystart, yend = yellow_range
                         y_width = yend - ystart
-                        if y_width >= 8:
+                        if y_width >= min_yellow_w:
                             locked_yellow = (ystart, yend)
                             slider_phase = "WAIT_HIT"
                             prev_bobber_x = bobber_x
@@ -778,27 +912,16 @@ def run_fishing_loop(
                         slider_phase = "SEARCH_BOX"
                         continue
 
-                    l_start, l_end = locked_yellow
-
                     if yellow_range is not None:
-                        c_start, c_end = yellow_range
-                        c_center = (c_start + c_end) / 2
-                        l_center = (l_start + l_end) / 2
-                        if abs(c_center - l_center) < 45:
-                            locked_yellow = (min(l_start, c_start), max(l_end, c_end))
-                            l_start, l_end = locked_yellow
-                        else:
-                            # Nếu ô vàng đã di chuyển sang vị trí mới (cá hiếm đổi chiều)
-                            locked_yellow = (c_start, c_end)
-                            l_start, l_end = locked_yellow
+                        locked_yellow = _update_locked_yellow(locked_yellow, yellow_range, slider_w)
 
+                    l_start, l_end = locked_yellow
                     y_width = l_end - l_start
 
                     if bobber_x is not None:
                         inside = (l_start <= bobber_x <= l_end)
 
-                        # Tăng tolerance di chuyển phao lên 85px để bắt kịp cá hiếm/huyền thoại bơi tốc độ cao
-                        if prev_bobber_x is not None and abs(bobber_x - prev_bobber_x) <= 85:
+                        if prev_bobber_x is not None and abs(bobber_x - prev_bobber_x) <= max_bobber_jump:
                             move_min = min(prev_bobber_x, bobber_x)
                             move_max = max(prev_bobber_x, bobber_x)
                             crossed = max(move_min, l_start) <= min(move_max, l_end)
@@ -806,7 +929,7 @@ def run_fishing_loop(
                             crossed = False
 
                         if inside or crossed:
-                            _perform_tap(click_mode, adb, vp, btn_screen_x, btn_screen_y, is_fast=True)
+                            _tap(btn_screen_x, btn_screen_y, is_fast=True)
                             hit_count += 1
                             last_hit_time = cur_t
                             log_cb(f"  -> [Hoàn Hảo #{hit_count}] Phao ({bobber_x}) trúng ô vàng [{l_start}, {l_end}] (Rộng: {y_width}px)")
@@ -816,6 +939,9 @@ def run_fishing_loop(
                             continue
 
                         prev_bobber_x = bobber_x
+                    else:
+                        # Reset prev_bobber_x khi mất dấu phao để tránh bấm giả crossed=True khi phao hiện lại
+                        prev_bobber_x = None
 
             if stop_event.is_set():
                 break
@@ -832,17 +958,17 @@ def run_fishing_loop(
             # Giúp đóng triệt để mọi popup: Cá Lam, Kỷ Lục Mới, Cá Mới, Chia Sẻ kể cả trên máy giật lag 2GB RAM
             for attempt in range(4):
                 # Nhịp 1: Chạm tâm thẻ bài kỷ lục / cá mới (Rel Y = 0.480)
-                _perform_tap(click_mode, adb, vp, card_screen_x, card_screen_y, f"Đóng thẻ bài (Lần {attempt + 1})", log_cb)
+                _tap(card_screen_x, card_screen_y, f"Đóng thẻ bài (Lần {attempt + 1})")
                 if _sleep_check(0.25, stop_event):
                     break
 
                 # Nhịp 2: Chạm nút xác nhận / tiếp tục giữa màn hình (Rel Y = 0.720)
-                _perform_tap(click_mode, adb, vp, card_screen_x, card_confirm_y, f"Chạm xác nhận giữa (Lần {attempt + 1})", log_cb)
+                _tap(card_screen_x, card_confirm_y, f"Chạm xác nhận giữa (Lần {attempt + 1})")
                 if _sleep_check(0.25, stop_event):
                     break
 
                 # Nhịp 3: Chạm nút Nhận Ngay ở đáy (Rel Y = 0.870)
-                _perform_tap(click_mode, adb, vp, claim_screen_x, claim_screen_y, f"Nhận Ngay (Lần {attempt + 1})", log_cb)
+                _tap(claim_screen_x, claim_screen_y, f"Nhận Ngay (Lần {attempt + 1})")
                 if _sleep_check(0.35, stop_event):
                     break
 

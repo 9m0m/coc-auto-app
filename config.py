@@ -96,6 +96,46 @@ HSV_RED_UPPER2 = [180, 255, 255]
 MINIGAME_MAX_DURATION: int = 45
 
 # ==============================================================================
+# 4B. CẤU HÌNH CLICK NGẦM WIN32 (POSTMESSAGE) & CHUẨN HÓA QUÉT PHAO CÂU CÁ
+# ==============================================================================
+FISHING_WIN32_BG_FAST_HOLD_RANGE: tuple = (0.014, 0.022)
+FISHING_WIN32_BG_TOUCH_HOLD_RANGE: tuple = (0.045, 0.065)
+FISHING_WIN32_BG_JITTER_PX: int = 2
+FISHING_RENDER_CHILD_CLASSES: tuple = (
+    "RenderWindow",
+    "BlueStacks Android PluginAndroid",
+    "nemuwin",
+    "subwin",
+    "Qt5QWindowIcon",
+    "Qt5152QWindowIcon",
+    "ScreenBoardClassWindow",
+)
+FISHING_RENDER_CHILD_TITLES: tuple = (
+    "TheRender",
+    "BlueStacks Android PluginAndroid",
+    "HD-Player",
+    "nemuwin",
+    "subwin",
+)
+
+# Ngưỡng nhận diện thanh trượt câu cá chuẩn hóa theo tỉ lệ kích thước vùng slider (rw, rh)
+FISHING_YELLOW_MIN_AREA_RATIO: float = 0.00028
+FISHING_YELLOW_MIN_H_RATIO: float = 0.085
+FISHING_YELLOW_MAX_W_RATIO: float = 0.435
+FISHING_YELLOW_MIN_W_RATIO: float = 0.025
+FISHING_YELLOW_MERGE_GAP_RATIO: float = 0.087
+FISHING_SLIDER_MARGIN_LEFT_RATIO: float = 0.040
+FISHING_SLIDER_MARGIN_RIGHT_RATIO: float = 0.027
+FISHING_BOBBER_MIN_AREA_RATIO: float = 0.00140
+FISHING_BOBBER_MIN_W_RATIO: float = 0.030
+FISHING_BOBBER_MIN_H_RATIO: float = 0.055
+FISHING_BOBBER_MAX_JUMP_RATIO: float = 0.285
+FISHING_YELLOW_LOCK_MAX_SHIFT_RATIO: float = 0.080
+FISHING_YELLOW_LOCK_MIN_OVERLAP_RATIO: float = 0.45
+FISHING_CLAIM_CHECK_INTERVAL_ACTIVE: float = 0.35
+FISHING_CLAIM_CHECK_INTERVAL_IDLE: float = 0.15
+
+# ==============================================================================
 # 5. TOẠ ĐỘ & CẤU HÌNH CHO AUTO RALLY (SA HẢI MÊ THÀNH - GOLDRUSH)
 # ==============================================================================
 # A. Toạ độ tỉ lệ trong Popup Chi Tiết Rally ("Đơn Vị Tiêu Chuẩn / Xung Kích")

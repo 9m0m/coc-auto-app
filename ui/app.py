@@ -20,6 +20,8 @@ from core.viewport import (
     get_viewport_by_hwnd,
     match_window_to_adb_serial,
     screen_to_android,
+    post_background_click,
+    ERROR_ACCESS_DENIED,
 )
 from core.adb_manager import ADBManager
 from modules.rally import run_rally_loop
@@ -198,7 +200,12 @@ class AutoApp(ctk.CTk):
         self.selected_mode = "rally"
         self.rally_mode = "chat"
         self.capture_mode = "mss"
-        self.fishing_click_mode = "mouse"
+        self.fishing_click_mode = "win32_bg"
+        self._fishing_mode_map: Dict[str, str] = {
+            "Ngầm siêu tốc (Win32 · Không chiếm chuột)": "win32_bg",
+            "Chiếm chuột (0.02s · Dự phòng)": "mouse",
+            "Click ảo (ADB · Trễ ~300ms)": "adb",
+        }
         self.adventure_strategy: str = getattr(config, "PHIEULUU_DEFAULT_STRATEGY", "silver_ev")
         self.adventure_torch_override: int = int(getattr(config, "PHIEULUU_DEFAULT_TORCH_BONUS", 0))
         self._adv_strategy_map: Dict[str, str] = {
@@ -662,14 +669,33 @@ class AutoApp(ctk.CTk):
             lambda: self._set_capture_mode("mss"),
             lambda: self._set_capture_mode("adb"),
         )
-        self.row_fishing, self.btn_fish_mouse, self.btn_fish_adb = self._make_segmented_row(
-            self.options_container,
-            "Thao tác",
-            "Chiếm chuột (0.02s)",
-            "Click ảo (ADB)",
-            lambda: self._set_fishing_click_mode("mouse"),
-            lambda: self._set_fishing_click_mode("adb"),
+        self.row_fishing = ctk.CTkFrame(self.options_container, fg_color="transparent")
+        ctk.CTkLabel(
+            self.row_fishing,
+            text="Thao tác",
+            width=64,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            text_color=TEXT_SUBTLE,
+            anchor="w",
+        ).pack(side="left", padx=(0, 8))
+        self.opt_fishing_mode = ctk.CTkOptionMenu(
+            self.row_fishing,
+            values=list(self._fishing_mode_map.keys()),
+            height=28,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            fg_color=BG_INSET,
+            button_color=BTN_GHOST_BORDER,
+            button_hover_color=BTN_GHOST_HOVER,
+            dropdown_fg_color=BG_SURFACE,
+            dropdown_hover_color=BTN_GHOST_HOVER,
+            dropdown_text_color=TEXT_PRIMARY,
+            text_color=TEXT_PRIMARY,
+            corner_radius=7,
+            dynamic_resizing=False,
+            command=self._on_fishing_mode_changed,
         )
+        self.opt_fishing_mode.set(next(iter(self._fishing_mode_map.keys())))
+        self.opt_fishing_mode.pack(side="left", fill="x", expand=True)
 
         # Tùy chọn riêng cho Auto Phiêu Lưu: Chiến lược Zobo & Nâng Đuốc
         self.row_adv_strategy = ctk.CTkFrame(self.options_container, fg_color="transparent")
@@ -814,8 +840,13 @@ class AutoApp(ctk.CTk):
             cap_txt = "Chạy ngầm ADB (che/thu nhỏ vẫn chạy, tắt Eco Mode)" if self.capture_mode == "adb" else "Hiển thị MSS (không che/thu nhỏ giả lập)"
             self.lbl_mode_hint.configure(text=f"Canh Chat Liên Minh (Gold Rush & Dune) · {cap_txt}")
         elif self.selected_mode == "fishing":
-            click_txt = "Phản xạ 0.02s (tạm giữ chuột khi giật)" if self.fishing_click_mode == "mouse" else "ADB ngầm (trễ ~300ms)"
-            self.lbl_mode_hint.configure(text=f"{click_txt} · Không che hoặc thu nhỏ giả lập")
+            if self.fishing_click_mode == "win32_bg":
+                click_txt = "Click ngầm Win32 (~1-5ms, không chiếm chuột, không cần ADB)"
+            elif self.fishing_click_mode == "mouse":
+                click_txt = "Phản xạ 0.02s (tạm giữ chuột khi giật, không cần ADB)"
+            else:
+                click_txt = "ADB ngầm (trễ ~300ms, cần bật ADB)"
+            self.lbl_mode_hint.configure(text=f"{click_txt} · Không che/thu nhỏ giả lập")
         elif self.selected_mode == "zobo":
             if self.zobo_submode == "farm_1x":
                 tip = "Khuyên dùng ADB chạy ngầm (không chiếm chuột) · MSS sẽ chiếm chuột"
@@ -949,16 +980,22 @@ class AutoApp(ctk.CTk):
             self.log("Đọc ảnh: Chạy ngầm (ADB)")
         self._update_mode_hint()
 
+    def _on_fishing_mode_changed(self, label: str) -> None:
+        if self.is_running:
+            return
+        mode = self._fishing_mode_map.get(label, "win32_bg")
+        self._set_fishing_click_mode(mode)
+
     def _set_fishing_click_mode(self, mode: str) -> None:
         if self.is_running:
             return
         self.fishing_click_mode = mode
-        if mode == "mouse":
-            self._update_pair_style(self.btn_fish_mouse, self.btn_fish_adb)
-            self.log("Câu cá: Chiếm chuột (0.02s)")
-        else:
-            self._update_pair_style(self.btn_fish_adb, self.btn_fish_mouse)
-            self.log("Câu cá: Click ảo (ADB)")
+        mode_labels = {
+            "win32_bg": "Ngầm siêu tốc (Win32)",
+            "mouse": "Chiếm chuột (0.02s)",
+            "adb": "Click ảo (ADB)",
+        }
+        self.log(f"Câu cá: {mode_labels.get(mode, mode)}")
         self._update_mode_hint()
 
     def _select_mode(self, mode: str) -> None:
@@ -1358,6 +1395,32 @@ class AutoApp(ctk.CTk):
         self.lbl_details.configure(text=details)
 
     def test_single_click(self) -> None:
+        if self.selected_mode == "fishing" and self.fishing_click_mode == "win32_bg":
+            if self.selected_hwnd is None:
+                self.log("[Lỗi] Chưa chọn Cửa sổ giả lập để test click ngầm Win32.")
+                return
+            vp = self.get_current_viewport()
+            if vp is None:
+                self.log("[Lỗi] Cửa sổ giả lập đang bị thu nhỏ — hãy mở hiển thị lên để test.")
+                return
+            hwnd = self.selected_hwnd
+
+            def _win32_worker():
+                self.log("Chuẩn bị test click ngầm Win32 vào tâm giả lập sau 1s...")
+                time.sleep(1)
+                cx = vp[0] + vp[2] // 2
+                cy = vp[1] + vp[3] // 2
+                ok, err = post_background_click(hwnd, cx, cy, hold_sec=0.04, jitter_px=0, expected_vp=vp)
+                if ok:
+                    self.log(f"[OK] Đã gửi click ngầm Win32 tại ({cx}, {cy}) — không chiếm chuột.")
+                elif err == ERROR_ACCESS_DENIED:
+                    self.log("[Lỗi] Windows chặn click ngầm (ERROR_ACCESS_DENIED) — hãy chạy app bằng Run as Administrator.")
+                else:
+                    self.log(f"[Lỗi] Không gửi được click ngầm Win32 (mã lỗi: {err}).")
+
+            threading.Thread(target=_win32_worker, daemon=True).start()
+            return
+
         if not self.adb.active_serial or not self.adb.screen_size:
             self.log("[Lỗi] Chưa kết nối được ADB để test click.")
             return
@@ -1406,8 +1469,7 @@ class AutoApp(ctk.CTk):
             self.btn_mode_zobo,
             self.btn_cap_mss,
             self.btn_cap_adb,
-            self.btn_fish_mouse,
-            self.btn_fish_adb,
+            self.opt_fishing_mode,
             self.opt_adv_strategy,
             self.opt_adv_torch,
             self.opt_zobo_submode,
@@ -1420,11 +1482,13 @@ class AutoApp(ctk.CTk):
     def start_auto(self) -> None:
         if self.is_running:
             return
-        if not self.adb.active_serial:
+
+        mode = self.selected_mode
+        needs_adb = not (mode == "fishing" and self.fishing_click_mode in ("win32_bg", "mouse"))
+        if needs_adb and not self.adb.active_serial:
             self.log("[Lỗi] Chưa kết nối được ADB. Bấm 'Quét lại' hoặc chọn Cổng ADB để thử.")
             return
 
-        mode = self.selected_mode
         needs_visible_window = (mode == "fishing") or (
             mode in ("rally", "adventure", "zobo") and self.capture_mode == "mss"
         )
@@ -1449,7 +1513,12 @@ class AutoApp(ctk.CTk):
             "adventure": "Auto Phiêu Lưu",
             "zobo": "Auto Zobo Shooter",
         }
-        self.log(f"Bắt đầu: {mode_names.get(mode, mode)} · ADB: {self.adb.active_serial}")
+        conn_info = (
+            f"ADB: {self.adb.active_serial}"
+            if needs_adb
+            else ("Win32 Ngầm" if self.fishing_click_mode == "win32_bg" else "Chuột 0.02s")
+        )
+        self.log(f"Bắt đầu: {mode_names.get(mode, mode)} · {conn_info}")
 
         def _runner():
             try:
@@ -1469,6 +1538,7 @@ class AutoApp(ctk.CTk):
                         self.stop_event,
                         self.log,
                         click_mode=self.fishing_click_mode,
+                        get_hwnd_func=lambda: self.selected_hwnd,
                     )
                 elif mode == "adventure":
                     run_adventure_loop(

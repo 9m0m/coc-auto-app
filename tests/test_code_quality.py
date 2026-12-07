@@ -685,6 +685,97 @@ class TestCodeQuality(unittest.TestCase):
         ):
             self.assertTrue(hasattr(config, attr), f"Thiếu hằng số {attr} trong config.py")
 
+    def test_fishing_small_window_detection_and_locked_yellow(self):
+        """Kiểm tra nhận diện phao đỏ (h=8) & ô vàng hẹp trên cửa sổ nhỏ 239x70 và cập nhật locked_yellow."""
+        from modules import fishing
+
+        for attr in (
+            "FISHING_WIN32_BG_FAST_HOLD_RANGE",
+            "FISHING_WIN32_BG_TOUCH_HOLD_RANGE",
+            "FISHING_RENDER_CHILD_CLASSES",
+            "FISHING_BOBBER_MIN_H_RATIO",
+            "FISHING_YELLOW_LOCK_MIN_OVERLAP_RATIO",
+        ):
+            self.assertTrue(hasattr(config, attr), f"Thiếu hằng số {attr} trong config.py")
+
+        # Khung thanh trượt nhỏ giống kích thước thực tế trong video (239x70)
+        slider = np.zeros((70, 239, 3), dtype=np.uint8)
+        # Vẽ ô vàng hẹp 18px (nhịp 4-6): BGR vàng rực (0, 220, 255) tại x=[110..128], y=[28..44]
+        slider[28:44, 110:128] = (0, 220, 255)
+        # Vẽ phao đỏ dạng nằm ngang w=12, h=8 (trước đây bị rớt do h < 10): BGR đỏ (10, 10, 240)
+        slider[26:34, 60:72] = (10, 10, 240)
+
+        yellow_range, bobber_x = fishing.detect_yellow_and_bobber(slider)
+        self.assertIsNotNone(yellow_range, "Phải bắt được ô vàng hẹp 18px trên cửa sổ nhỏ 239x70")
+        self.assertIsNotNone(bobber_x, "Phải bắt được phao đỏ h=8px trên cửa sổ nhỏ 239x70")
+        self.assertTrue(108 <= yellow_range[0] <= 112 and 126 <= yellow_range[1] <= 130)
+        self.assertTrue(62 <= bobber_x <= 70)
+
+        # Kiểm tra _update_locked_yellow không gộp phình to 2 ô vàng liên tiếp (88,144) -> (120,168)
+        updated = fishing._update_locked_yellow((88, 144), (120, 168), slider_w=239)
+        self.assertEqual(updated, (120, 168), "Ô vàng dịch chuyển sang vị trí mới phải chuyển sạch, không gộp (88, 168)")
+
+        # Nếu phao đang che bớt một phần ô vàng cùng tâm -> giữ nguyên khung đã khóa
+        kept = fishing._update_locked_yellow((110, 140), (116, 134), slider_w=239)
+        self.assertEqual(kept, (110, 140), "Khi phao che 1 phần ô vàng cùng tâm phải giữ nguyên khung khóa")
+
+    def test_win32_bg_click_and_uipi_warning(self):
+        """Kiểm tra nhánh click_mode='win32_bg' và cảnh báo UIPI 1 lần khi bị Windows chặn."""
+        from unittest import mock
+        from modules import fishing
+        from core import viewport
+
+        logs = []
+        uipi_warned = []
+        vp = (100, 100, 400, 700)
+
+        # Case 1: Gửi click ngầm thành công
+        with mock.patch.object(fishing, "post_background_click", return_value=(True, 0)) as m_bg:
+            fishing._perform_tap(
+                "win32_bg",
+                None,
+                vp,
+                250,
+                500,
+                desc="Giật cần",
+                log_cb=logs.append,
+                is_fast=True,
+                hwnd=12345,
+                uipi_warned_ref=uipi_warned,
+            )
+            self.assertEqual(m_bg.call_count, 1)
+            self.assertEqual(m_bg.call_args[0][0], 12345)
+            self.assertEqual(len(uipi_warned), 0)
+
+        # Case 2: Windows chặn với ERROR_ACCESS_DENIED (5) -> chỉ cảnh báo đúng 1 lần
+        with mock.patch.object(
+            fishing, "post_background_click", return_value=(False, viewport.ERROR_ACCESS_DENIED)
+        ):
+            fishing._perform_tap(
+                "win32_bg",
+                None,
+                vp,
+                250,
+                500,
+                log_cb=logs.append,
+                is_fast=True,
+                hwnd=12345,
+                uipi_warned_ref=uipi_warned,
+            )
+            fishing._perform_tap(
+                "win32_bg",
+                None,
+                vp,
+                250,
+                500,
+                log_cb=logs.append,
+                is_fast=True,
+                hwnd=12345,
+                uipi_warned_ref=uipi_warned,
+            )
+        admin_warnings = [m for m in logs if "ERROR_ACCESS_DENIED" in m]
+        self.assertEqual(len(admin_warnings), 1, "Cảnh báo UIPI chỉ được ghi 1 lần để tránh spam log")
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestCodeQuality)
