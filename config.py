@@ -626,12 +626,13 @@ ZOBO_FARM_TAP_INTERVAL_SEC: float = 0.14
 ZOBO_FARM_HOLD_SEC: float = 0.65
 ZOBO_FARM_FLOOR_REL = (0.280, 0.365, 0.640, 0.655)
 ZOBO_FARM_CLUSTER_BLUR_PX: int = 55
-# 4 vùng cấm bấm (bệ đứng 3 người chơi khác + bản thân, cộng thêm lề an toàn tránh mở Profile)
+# 4 vùng cấm bấm (bệ đứng 3 người chơi khác + bản thân) + vùng 2 nút Buff góc phải dưới (tránh bấm nhầm Cuồng Nộ)
 ZOBO_PEDESTAL_EXCLUSION_ZONES = [
     (0.240, 0.130, 0.680, 0.360),  # Bệ trên (Top player)
     (0.000, 0.410, 0.275, 0.655),  # Bệ trái (Left player + tên)
     (0.645, 0.410, 1.000, 0.655),  # Bệ phải (Right player + tên)
     (0.220, 0.670, 0.740, 0.900),  # Bệ dưới (Bản thân)
+    (0.770, 0.650, 1.000, 0.920),  # Khu vực nút Cuồng Nộ & Khóa Mục Tiêu (tránh kích nhầm khi Shaman ở góc phải dưới)
 ]
 # Nhận diện & đóng tự động Popup Profile người chơi / Tooltip hết buff (x0)
 ZOBO_PROFILE_POPUP_ROI_REL = (0.050, 0.280, 0.850, 0.950)

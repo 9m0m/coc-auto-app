@@ -193,6 +193,9 @@ class TestZoboShooterFSM(unittest.TestCase):
         # Bệ trên (0.48, 0.25) -> phải bị đẩy xuống dưới (> 0.345)
         _, ry_t = zobo.clamp_away_from_pedestals(0.48, 0.25)
         self.assertGreater(ry_t, 0.345)
+        # Nút Cuồng Nộ góc phải dưới (0.905, 0.725) -> phải bị đẩy sang trái (< 0.770) để không bấm nhầm khi khóa Shaman
+        rx_buf, _ = zobo.clamp_away_from_pedestals(0.905, 0.725)
+        self.assertLess(rx_buf, 0.770)
 
         # Popup Profile đang mở -> trả về DISMISS_PROFILE_POPUP ngay
         state = zobo.ZoboRunState(submode="farm_1x")
