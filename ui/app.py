@@ -206,6 +206,14 @@ class AutoApp(ctk.CTk):
             "Chiếm chuột (0.02s · Dự phòng)": "mouse",
             "Click ảo (ADB · Trễ ~300ms)": "adb",
         }
+        self.fishing_target_luck: int = 0
+        self._fishing_bait_map: Dict[str, int] = {
+            "Tắt (Không rải mồi)": 0,
+            "Bật · Giữ Luck 8 (Max 4 mồi)": 8,
+            "Bật · Giữ Luck 7": 7,
+            "Bật · Giữ Luck 6": 6,
+            "Bật · Giữ Luck 5": 5,
+        }
         self.adventure_strategy: str = getattr(config, "PHIEULUU_DEFAULT_STRATEGY", "silver_ev")
         self.adventure_torch_override: int = int(getattr(config, "PHIEULUU_DEFAULT_TORCH_BONUS", 0))
         self._adv_strategy_map: Dict[str, str] = {
@@ -697,6 +705,34 @@ class AutoApp(ctk.CTk):
         self.opt_fishing_mode.set(next(iter(self._fishing_mode_map.keys())))
         self.opt_fishing_mode.pack(side="left", fill="x", expand=True)
 
+        self.row_fishing_bait = ctk.CTkFrame(self.options_container, fg_color="transparent")
+        ctk.CTkLabel(
+            self.row_fishing_bait,
+            text="Rải mồi",
+            width=64,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            text_color=TEXT_SUBTLE,
+            anchor="w",
+        ).pack(side="left", padx=(0, 8))
+        self.opt_fishing_bait = ctk.CTkOptionMenu(
+            self.row_fishing_bait,
+            values=list(self._fishing_bait_map.keys()),
+            height=28,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            fg_color=BG_INSET,
+            button_color=BTN_GHOST_BORDER,
+            button_hover_color=BTN_GHOST_HOVER,
+            dropdown_fg_color=BG_SURFACE,
+            dropdown_hover_color=BTN_GHOST_HOVER,
+            dropdown_text_color=TEXT_PRIMARY,
+            text_color=TEXT_PRIMARY,
+            corner_radius=7,
+            dynamic_resizing=False,
+            command=self._on_fishing_bait_changed,
+        )
+        self.opt_fishing_bait.set(next(iter(self._fishing_bait_map.keys())))
+        self.opt_fishing_bait.pack(side="left", fill="x", expand=True)
+
         # Tùy chọn riêng cho Auto Phiêu Lưu: Chiến lược Zobo & Nâng Đuốc
         self.row_adv_strategy = ctk.CTkFrame(self.options_container, fg_color="transparent")
         ctk.CTkLabel(
@@ -850,7 +886,8 @@ class AutoApp(ctk.CTk):
                 click_txt = "Chuột 0.02s (dự phòng, không cần ADB)"
             else:
                 click_txt = "ADB ngầm (trễ ~300ms, cần bật ADB)"
-            self.lbl_mode_hint.configure(text=f"{click_txt} · Không che/thu nhỏ giả lập")
+            bait_hint = f" · Tự giữ Luck {self.fishing_target_luck}" if self.fishing_target_luck > 0 else ""
+            self.lbl_mode_hint.configure(text=f"{click_txt}{bait_hint}")
         elif self.selected_mode == "zobo":
             if self.zobo_submode == "farm_1x":
                 tip = (
@@ -879,6 +916,7 @@ class AutoApp(ctk.CTk):
     def _refresh_option_rows(self) -> None:
         self.row_capture.pack_forget()
         self.row_fishing.pack_forget()
+        self.row_fishing_bait.pack_forget()
         self.row_adv_strategy.pack_forget()
         self.row_adv_torch.pack_forget()
         self.row_zobo_submode.pack_forget()
@@ -888,7 +926,8 @@ class AutoApp(ctk.CTk):
         if self.selected_mode == "rally":
             self.row_capture.pack(fill="x", pady=(0, 4))
         elif self.selected_mode == "fishing":
-            self.row_fishing.pack(fill="x", pady=(0, 4))
+            self.row_fishing.pack(fill="x", pady=(0, 6))
+            self.row_fishing_bait.pack(fill="x", pady=(0, 4))
         elif self.selected_mode == "adventure":
             self.row_adv_strategy.pack(fill="x", pady=(0, 6))
             self.row_adv_torch.pack(fill="x", pady=(0, 6))
@@ -1001,6 +1040,13 @@ class AutoApp(ctk.CTk):
             return
         mode = self._fishing_mode_map.get(label, "win32_bg")
         self._set_fishing_click_mode(mode)
+
+    def _on_fishing_bait_changed(self, label: str) -> None:
+        if self.is_running:
+            return
+        self.fishing_target_luck = int(self._fishing_bait_map.get(label, 0))
+        self.log(f"Câu cá: Rải mồi -> {label}")
+        self._update_mode_hint()
 
     def _set_fishing_click_mode(self, mode: str) -> None:
         if self.is_running:
@@ -1490,6 +1536,7 @@ class AutoApp(ctk.CTk):
             self.btn_cap_mss,
             self.btn_cap_adb,
             self.opt_fishing_mode,
+            self.opt_fishing_bait,
             self.opt_adv_strategy,
             self.opt_adv_torch,
             self.opt_zobo_submode,
@@ -1566,6 +1613,7 @@ class AutoApp(ctk.CTk):
                         self.log,
                         click_mode=self.fishing_click_mode,
                         get_hwnd_func=lambda: self.selected_hwnd,
+                        target_luck=self.fishing_target_luck,
                     )
                 elif mode == "adventure":
                     run_adventure_loop(

@@ -6,21 +6,25 @@ Thay thế toàn bộ click chuột Win32 bằng ADB Tap ngầm (Không chiếm 
 """
 
 import time
+import logging
 import threading
 import ctypes
 import random
-from typing import Optional, Tuple, Callable
+from typing import Optional, Tuple, Callable, Dict
 
 import cv2
 import numpy as np
 import mss
 
+import assets
 import config
 from core.viewport import screen_to_android, post_background_click, ERROR_ACCESS_DENIED
 from core.vision import safe_grab
 from core.adb_manager import ADBManager
 
+logger = logging.getLogger(__name__)
 user32 = ctypes.windll.user32 if hasattr(ctypes, "windll") else None
+_fishing_digit_templates: Optional[Dict[str, np.ndarray]] = None
 
 
 def _sleep_check(seconds: float, stop_event: threading.Event) -> bool:
@@ -448,6 +452,295 @@ def _update_locked_yellow(
     return (c_start, c_end)
 
 
+def _get_fishing_digit_templates() -> Dict[str, np.ndarray]:
+    """Tải và cache bộ template chữ số 0..9 từ assets.py để đọc Cỏ 4 lá & Túi mồi."""
+    global _fishing_digit_templates
+    if _fishing_digit_templates is None:
+        _fishing_digit_templates = assets.get_phieuluu_digit_templates()
+    return _fishing_digit_templates
+
+
+def _crop_vp_rel(
+    vp_img: Optional[np.ndarray],
+    roi_rel: Tuple[float, float, float, float],
+) -> Optional[np.ndarray]:
+    """Cắt vùng ảnh theo tọa độ tỉ lệ (x1, y1, x2, y2) an toàn biên."""
+    if vp_img is None or vp_img.size == 0:
+        return None
+    vh, vw = vp_img.shape[:2]
+    x1 = max(0, min(vw - 1, int(vw * roi_rel[0])))
+    y1 = max(0, min(vh - 1, int(vh * roi_rel[1])))
+    x2 = max(x1 + 1, min(vw, int(vw * roi_rel[2])))
+    y2 = max(y1 + 1, min(vh, int(vh * roi_rel[3])))
+    if x2 <= x1 or y2 <= y1:
+        return None
+    return vp_img[y1:y2, x1:x2]
+
+
+def _classify_digit_glyph(
+    glyph_mask: np.ndarray,
+    allowed_digits: Tuple[str, ...],
+) -> Tuple[str, float]:
+    """So khớp ảnh nhị phân của 1 ký tự số với bộ chữ số chuẩn; trả về (ký_tự, điểm)."""
+    digits = _get_fishing_digit_templates()
+    best_ch = ""
+    best_sc = -1.0
+    if glyph_mask is None or glyph_mask.size == 0 or not digits:
+        return best_ch, best_sc
+    for ch in allowed_digits:
+        tpl = digits.get(ch)
+        if tpl is None or tpl.size == 0:
+            continue
+        th, tw = tpl.shape[:2]
+        if tw <= 0 or th <= 0:
+            continue
+        try:
+            resized = cv2.resize(glyph_mask, (tw, th), interpolation=cv2.INTER_AREA)
+            res = cv2.matchTemplate(resized, tpl, cv2.TM_CCOEFF_NORMED)
+            sc = float(res[0, 0])
+            if sc > best_sc:
+                best_sc = sc
+                best_ch = ch
+        except cv2.error as exc:
+            logger.warning(f"Lỗi khớp chữ số câu cá ({ch}): {exc}")
+    return best_ch, best_sc
+
+
+def read_fishing_luck_level(vp_img: Optional[np.ndarray]) -> Optional[int]:
+    """
+    Đọc Cấp Vận May (1..8) hiển thị trên biểu tượng Cỏ 4 lá góc dưới trái.
+    Trả về None nếu không đủ độ tin cậy (tuyệt đối không đoán mù để tránh phí mồi).
+    """
+    if vp_img is None or vp_img.size == 0:
+        return None
+    vh, vw = vp_img.shape[:2]
+    roi_rel = getattr(config, "FISHING_CLOVER_ROI_REL", (0.055, 0.725, 0.160, 0.795))
+    clover = _crop_vp_rel(vp_img, roi_rel)
+    if clover is None or clover.size == 0:
+        return None
+
+    try:
+        hsv = cv2.cvtColor(clover, cv2.COLOR_BGR2HSV)
+        max_sat = int(getattr(config, "FISHING_CLOVER_DIGIT_MAX_SAT", 130))
+        min_val = int(getattr(config, "FISHING_CLOVER_DIGIT_MIN_VAL", 230))
+        mask = ((hsv[:, :, 1] < max_sat) & (hsv[:, :, 2] > min_val)).astype(np.uint8) * 255
+        num, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+    except cv2.error as exc:
+        logger.warning(f"Lỗi đọc số Cỏ 4 lá câu cá: {exc}")
+        return None
+
+    min_bh = max(7, int(0.014 * vh))
+    max_bh = max(min_bh + 4, int(0.055 * vh))
+    min_bw = max(4, int(0.010 * vw))
+    max_bw = max(min_bw + 4, int(0.075 * vw))
+    min_area = max(20, int(0.00010 * vw * vh))
+    thresh = float(getattr(config, "FISHING_CLOVER_DIGIT_MATCH_THRESHOLD", 0.55))
+
+    best_digit: Optional[int] = None
+    best_score = -1.0
+    allowed = ("1", "2", "3", "4", "5", "6", "7", "8")
+    for i in range(1, num):
+        bx, by, bw, bh, area = [int(v) for v in stats[i]]
+        if not (min_bh <= bh <= max_bh and min_bw <= bw <= max_bw and area >= min_area):
+            continue
+        aspect = float(bw) / float(max(1, bh))
+        if not (0.25 <= aspect <= 1.25):
+            continue
+        ch, sc = _classify_digit_glyph(mask[by : by + bh, bx : bx + bw], allowed)
+        if ch.isdigit() and sc > best_score:
+            best_score = sc
+            best_digit = int(ch)
+
+    if best_digit is not None and best_score >= thresh:
+        return best_digit
+    return None
+
+
+def read_fishing_bait_count(vp_img: Optional[np.ndarray]) -> Optional[int]:
+    """
+    Đọc số lượng túi mồi còn lại ở góc dưới phải (ví dụ 0, 21).
+    Trả về None nếu không đọc được.
+    """
+    if vp_img is None or vp_img.size == 0:
+        return None
+    vh, vw = vp_img.shape[:2]
+    roi_rel = getattr(config, "FISHING_BAIT_COUNT_ROI_REL", (0.815, 0.775, 0.955, 0.815))
+    sub = _crop_vp_rel(vp_img, roi_rel)
+    if sub is None or sub.size == 0:
+        return None
+
+    try:
+        hsv = cv2.cvtColor(sub, cv2.COLOR_BGR2HSV)
+        max_sat = int(getattr(config, "FISHING_BAIT_COUNT_MAX_SAT", 65))
+        min_val = int(getattr(config, "FISHING_BAIT_COUNT_MIN_VAL", 200))
+        mask = ((hsv[:, :, 1] < max_sat) & (hsv[:, :, 2] > min_val)).astype(np.uint8) * 255
+        num, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+    except cv2.error as exc:
+        logger.warning(f"Lỗi đọc số lượng túi mồi câu cá: {exc}")
+        return None
+
+    min_bh = max(6, int(0.009 * vh))
+    max_bh = max(min_bh + 4, int(0.032 * vh))
+    min_bw = max(2, int(0.006 * vw))
+    max_bw = max(min_bw + 3, int(0.045 * vw))
+    min_area = max(12, int(0.00004 * vw * vh))
+    thresh = float(getattr(config, "FISHING_BAIT_COUNT_MATCH_THRESHOLD", 0.48))
+
+    comps = []
+    for i in range(1, num):
+        bx, by, bw, bh, area = [int(v) for v in stats[i]]
+        if min_bh <= bh <= max_bh and min_bw <= bw <= max_bw and area >= min_area:
+            comps.append((bx, by, bw, bh))
+    if not comps:
+        return None
+
+    comps.sort(key=lambda item: item[0])
+    allowed = ("0", "1", "2", "3", "4", "5", "6", "7", "8", "9")
+    chars = []
+    for bx, by, bw, bh in comps:
+        ch, sc = _classify_digit_glyph(mask[by : by + bh, bx : bx + bw], allowed)
+        if sc < thresh or not ch.isdigit():
+            return None
+        chars.append(ch)
+    return int("".join(chars)) if chars else None
+
+
+def is_bait_popup_ready(vp_img: Optional[np.ndarray]) -> Tuple[bool, bool]:
+    """
+    Kiểm tra popup túi mồi có đang mở và nút 'Rải Mồi' có đang xanh lá hay không.
+    Trả về (popup_open, scatter_green).
+    """
+    if vp_img is None or vp_img.size == 0:
+        return False, False
+    white_roi = _crop_vp_rel(
+        vp_img,
+        getattr(config, "FISHING_BAIT_POPUP_WHITE_ROI_REL", (0.620, 0.445, 0.950, 0.560)),
+    )
+    scatter_roi = _crop_vp_rel(
+        vp_img,
+        getattr(config, "FISHING_BAIT_SCATTER_ROI_REL", (0.640, 0.565, 0.940, 0.628)),
+    )
+    if white_roi is None or scatter_roi is None or white_roi.size == 0 or scatter_roi.size == 0:
+        return False, False
+
+    try:
+        whsv = cv2.cvtColor(white_roi, cv2.COLOR_BGR2HSV)
+        white_ratio = float(
+            np.count_nonzero((whsv[:, :, 1] < 25) & (whsv[:, :, 2] > 225))
+        ) / float(white_roi.shape[0] * white_roi.shape[1])
+
+        ghsv = cv2.cvtColor(scatter_roi, cv2.COLOR_BGR2HSV)
+        gmask = cv2.inRange(
+            ghsv,
+            np.array(config.HSV_READY_GREEN_LOWER, dtype=np.uint8),
+            np.array(config.HSV_READY_GREEN_UPPER, dtype=np.uint8),
+        )
+        green_ratio = float(np.count_nonzero(gmask)) / float(gmask.size)
+    except cv2.error as exc:
+        logger.warning(f"Lỗi kiểm tra popup rải mồi: {exc}")
+        return False, False
+
+    popup_open = white_ratio >= float(getattr(config, "FISHING_BAIT_POPUP_WHITE_MIN_RATIO", 0.40))
+    scatter_green = green_ratio >= float(getattr(config, "FISHING_BAIT_SCATTER_GREEN_MIN_RATIO", 0.30))
+    return popup_open, scatter_green
+
+
+def _ensure_fishing_bait_luck(
+    sct,
+    vp: Tuple[int, int, int, int],
+    target_luck: int,
+    tap_fn: Callable[[int, int, str, bool], None],
+    stop_event: threading.Event,
+    log_cb: Callable[[str], None],
+    empty_bait_logged_ref: list,
+) -> float:
+    """
+    Kiểm tra Cỏ 4 lá và tự rải từng gói mồi (tối đa 4 gói) cho đến khi đạt target_luck.
+    Bảo vệ đa tầng chống lãng phí mồi:
+    - Không rải nếu không đọc được số Cỏ 4 lá (None) hoặc đã >= target_luck.
+    - Không bấm túi mồi nếu đọc thấy số lượng = 0.
+    - Chỉ bấm nút xanh 'Rải Mồi' khi xác nhận popup mở & nút xanh lá (tránh nút vàng 'Báo cho đội').
+    - Chờ hết animation (2.6s) và xác nhận số Luck thực sự tăng sau từng gói; nếu không tăng -> dừng ngay & cooldown 60s.
+    Trả về thời điểm cooldown tiếp theo (0.0 nếu đã đạt đủ Luck).
+    """
+    if target_luck <= 0 or stop_event.is_set():
+        return 0.0
+
+    gw_l, gw_t, gw_w, gw_h = vp
+    vp_box = {"left": gw_l, "top": gw_t, "width": gw_w, "height": gw_h}
+    retry_cd = float(getattr(config, "FISHING_BAIT_RETRY_COOLDOWN_SEC", 60.0))
+
+    vp_img = safe_grab(sct, vp_box)
+    if vp_img is None or vp_img.size == 0:
+        return 0.0
+
+    cur_luck = read_fishing_luck_level(vp_img)
+    if cur_luck is None or cur_luck >= target_luck:
+        return 0.0
+
+    max_per_pass = int(getattr(config, "FISHING_BAIT_MAX_PER_PASS", 4))
+    open_wait = float(getattr(config, "FISHING_BAIT_POPUP_OPEN_WAIT_SEC", 0.45))
+    anim_wait = float(getattr(config, "FISHING_BAIT_ANIM_WAIT_SEC", 2.60))
+
+    bag_x = int(gw_l + gw_w * float(getattr(config, "FISHING_BAIT_BTN_REL_X", 0.885)))
+    bag_y = int(gw_t + gw_h * float(getattr(config, "FISHING_BAIT_BTN_REL_Y", 0.760)))
+    scatter_x = int(gw_l + gw_w * float(getattr(config, "FISHING_BAIT_SCATTER_BTN_REL_X", 0.790)))
+    scatter_y = int(gw_t + gw_h * float(getattr(config, "FISHING_BAIT_SCATTER_BTN_REL_Y", 0.596)))
+    dismiss_x = int(gw_l + gw_w * float(getattr(config, "FISHING_BAIT_DISMISS_REL_X", 0.300)))
+    dismiss_y = int(gw_t + gw_h * float(getattr(config, "FISHING_BAIT_DISMISS_REL_Y", 0.550)))
+
+    for _ in range(max_per_pass):
+        if stop_event.is_set() or cur_luck >= target_luck:
+            break
+
+        bait_cnt = read_fishing_bait_count(vp_img)
+        if bait_cnt == 0:
+            if not empty_bait_logged_ref:
+                log_cb("Hết mồi (0), tiếp tục câu bình thường")
+                empty_bait_logged_ref.append(True)
+            return time.time() + retry_cd
+        if bait_cnt is not None and bait_cnt > 0:
+            empty_bait_logged_ref.clear()
+
+        # 1. Mở popup túi mồi
+        tap_fn(bag_x, bag_y, "Mở túi mồi", False)
+        if _sleep_check(open_wait, stop_event):
+            return 0.0
+
+        popup_img = safe_grab(sct, vp_box)
+        popup_open, scatter_green = is_bait_popup_ready(popup_img)
+        if not (popup_open and scatter_green):
+            if popup_open:
+                tap_fn(dismiss_x, dismiss_y, "Đóng popup mồi", False)
+                _sleep_check(0.30, stop_event)
+            log_cb("Không thể rải thêm mồi (đã tối đa 4 mồi hoặc hết mồi), tạm nghỉ kiểm tra 60s")
+            return time.time() + retry_cd
+
+        # 2. Bấm nút xanh 'Rải Mồi' và chờ hết animation + chớp sáng cỏ 4 lá
+        tap_fn(scatter_x, scatter_y, "Rải Mồi", False)
+        if _sleep_check(anim_wait, stop_event):
+            return 0.0
+
+        # 3. Xác nhận Luck tăng thật sự rồi mới rải gói tiếp theo
+        after_img = safe_grab(sct, vp_box)
+        new_luck = read_fishing_luck_level(after_img)
+        if new_luck is None or new_luck <= cur_luck:
+            if _sleep_check(0.80, stop_event):
+                return 0.0
+            after_img = safe_grab(sct, vp_box)
+            new_luck = read_fishing_luck_level(after_img)
+
+        if new_luck is None or new_luck <= cur_luck:
+            log_cb("Luck chưa tăng sau khi rải (đã chạm giới hạn), tạm nghỉ kiểm tra 60s")
+            return time.time() + retry_cd
+
+        log_cb(f"Đã rải mồi (Luck {cur_luck} -> {new_luck})")
+        cur_luck = new_luck
+        vp_img = after_img
+
+    return 0.0
+
+
 def run_fishing_loop(
     adb: ADBManager,
     get_vp_func: Callable[[], Optional[Tuple[int, int, int, int]]],
@@ -455,13 +748,11 @@ def run_fishing_loop(
     log_cb: Callable[[str], None],
     click_mode: str = "mouse",
     get_hwnd_func: Optional[Callable[[], Optional[int]]] = None,
+    target_luck: int = 0,
 ):
     """
     Vòng lặp chạy chính của Auto Câu Cá (FSM 4 bước + 2 Pha Minigame chuẩn 100%).
-    Hỗ trợ 3 cơ chế click độc lập:
-    - click_mode == 'win32_bg': Win32 PostMessageW ngầm siêu tốc (Không chiếm chuột, trễ ~1-5ms).
-    - click_mode == 'mouse': Win32 mouse_event siêu tốc 0.02s mô phỏng tay người.
-    - click_mode == 'adb': ADB Tap ngầm (Không chiếm chuột, trễ ~300ms).
+    Hỗ trợ 3 cơ chế click độc lập và tùy chọn tự động rải mồi giữ Cấp Vận May (target_luck: 0=Tắt, 5..8).
     """
     mode_labels = {
         "win32_bg": "Ngầm siêu tốc (Win32)",
@@ -469,9 +760,12 @@ def run_fishing_loop(
         "adb": "Click ảo (ADB ngầm)",
     }
     mode_name = mode_labels.get(click_mode, "ADB ngầm")
-    log_cb(f"Bắt đầu Auto Câu Cá ({mode_name})")
+    bait_txt = f" | Tự rải mồi: Luck {target_luck}" if target_luck > 0 else ""
+    log_cb(f"Bắt đầu Auto Câu Cá ({mode_name}{bait_txt})")
     sct = mss.mss()
     uipi_warned_ref: list = []
+    empty_bait_logged_ref: list = []
+    bait_cooldown_until: float = 0.0
 
     state = "READY_TO_CAST"
     wait_ready_start = time.time()
@@ -640,6 +934,18 @@ def run_fishing_loop(
 
             is_green = (det_col == "green") or (green_px > config.GREEN_PX_THRESHOLD)
             if is_green:
+                if target_luck > 0 and now >= bait_cooldown_until:
+                    bait_cooldown_until = _ensure_fishing_bait_luck(
+                        sct,
+                        vp,
+                        target_luck,
+                        _tap,
+                        stop_event,
+                        log_cb,
+                        empty_bait_logged_ref,
+                    )
+                    if stop_event.is_set():
+                        break
                 log_cb("Thả cần")
                 _tap(btn_screen_x, btn_screen_y, "Nút quăng cần")
                 if _sleep_check(1.5, stop_event):

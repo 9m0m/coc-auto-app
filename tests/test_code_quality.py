@@ -899,6 +899,129 @@ class TestCodeQuality(unittest.TestCase):
         if not res_scan.found:
             self.assertEqual(res_fight.source, "full_hitflash")
 
+    def test_fishing_auto_bait_vision_and_safety_guards(self):
+        """Kiểm tra đọc Luck Cỏ 4 lá, số Túi mồi, popup Rải Mồi và các lớp bảo vệ chống phí mồi."""
+        import threading
+        from unittest import mock
+        import cv2
+        from modules import fishing
+
+        digits = assets.get_phieuluu_digit_templates()
+        vw, vh = 400, 700
+
+        def _make_fishing_frame(luck_ch=None, bait_str="21", popup_open=False, scatter_green=False):
+            frame = np.full((vh, vw, 3), (210, 180, 120), dtype=np.uint8)
+            if luck_ch is not None:
+                tpl = digits[str(luck_ch)]
+                g = cv2.resize(tpl, (14, 19), interpolation=cv2.INTER_AREA)
+                x0 = int(vw * 0.095)
+                y0 = int(vh * 0.745)
+                frame[y0 - 4 : y0 + 23, x0 - 4 : x0 + 18] = (40, 180, 90)
+                mask = g > 120
+                frame[y0 : y0 + 19, x0 : x0 + 14][mask] = (230, 255, 250)
+            if bait_str is not None:
+                bx0 = int(vw * 0.855)
+                by0 = int(vh * 0.785)
+                frame[by0 - 4 : by0 + 16, bx0 - 8 : bx0 + 36] = (30, 25, 40)
+                dx = bx0
+                for ch in bait_str:
+                    tpl = digits[ch]
+                    g = cv2.resize(tpl, (7, 11), interpolation=cv2.INTER_AREA)
+                    mask = g > 120
+                    frame[by0 : by0 + 11, dx : dx + 7][mask] = (250, 250, 250)
+                    dx += 9
+            if popup_open:
+                frame[int(vh * 0.445) : int(vh * 0.560), int(vw * 0.620) : int(vw * 0.950)] = (250, 250, 250)
+                btn_col = (50, 210, 80) if scatter_green else (140, 140, 140)
+                frame[int(vh * 0.565) : int(vh * 0.628), int(vw * 0.640) : int(vw * 0.940)] = btn_col
+            return frame
+
+        # 1. Đọc chính xác Luck 4..8, số mồi 0 & 21, và popup mở/tắt/xám
+        for lk in (4, 5, 6, 7, 8):
+            f_lk = _make_fishing_frame(luck_ch=lk, bait_str="21")
+            self.assertEqual(fishing.read_fishing_luck_level(f_lk), lk)
+        self.assertIsNone(fishing.read_fishing_luck_level(_make_fishing_frame(luck_ch=None)))
+        self.assertEqual(fishing.read_fishing_bait_count(_make_fishing_frame(luck_ch=4, bait_str="21")), 21)
+        self.assertEqual(fishing.read_fishing_bait_count(_make_fishing_frame(luck_ch=4, bait_str="0")), 0)
+        self.assertEqual(fishing.is_bait_popup_ready(_make_fishing_frame(4, "21", False, False)), (False, False))
+        self.assertEqual(fishing.is_bait_popup_ready(_make_fishing_frame(4, "21", True, True)), (True, True))
+        self.assertEqual(fishing.is_bait_popup_ready(_make_fishing_frame(4, "21", True, False)), (True, False))
+
+        vp = (0, 0, vw, vh)
+        stop_ev = threading.Event()
+
+        # 2. Bảo vệ #1: Hết mồi (0) -> tuyệt đối 0 cú tap, ghi log 1 lần và đặt cooldown
+        taps = []
+        logs = []
+        empty_ref = []
+        f_zero = _make_fishing_frame(luck_ch=4, bait_str="0")
+        with mock.patch.object(fishing, "safe_grab", return_value=f_zero), \
+             mock.patch.object(fishing, "_sleep_check", return_value=False):
+            cd = fishing._ensure_fishing_bait_luck(
+                None, vp, 8, lambda x, y, d, f: taps.append((x, y, d)), stop_ev, logs.append, empty_ref
+            )
+        self.assertEqual(len(taps), 0, "Khi hết mồi (0) tuyệt đối không được bấm mở túi mồi")
+        self.assertGreater(cd, 0.0)
+        self.assertTrue(any("Hết mồi" in m for m in logs))
+
+        # 3. Bảo vệ #2: Đã đủ Luck 8 -> 0 cú tap
+        taps.clear()
+        with mock.patch.object(fishing, "safe_grab", return_value=_make_fishing_frame(luck_ch=8, bait_str="21")):
+            cd8 = fishing._ensure_fishing_bait_luck(
+                None, vp, 8, lambda x, y, d, f: taps.append(d), stop_ev, logs.append, []
+            )
+        self.assertEqual(len(taps), 0)
+        self.assertEqual(cd8, 0.0)
+
+        # 4. Rải thành công từ Luck 4 -> 5 -> 6 (đích = 6): bấm đúng 2 gói (Mở + Rải x2) rồi dừng
+        taps.clear()
+        logs.clear()
+        seq_ok = [
+            _make_fishing_frame(4, "21", False, False),  # initial
+            _make_fishing_frame(4, "21", True, True),    # popup 1
+            _make_fishing_frame(5, "20", False, False),  # after bag 1 -> Luck 5
+            _make_fishing_frame(5, "20", True, True),    # popup 2
+            _make_fishing_frame(6, "19", False, False),  # after bag 2 -> Luck 6 (đạt mục tiêu!)
+        ]
+        with mock.patch.object(fishing, "safe_grab", side_effect=seq_ok), \
+             mock.patch.object(fishing, "_sleep_check", return_value=False):
+            cd_ok = fishing._ensure_fishing_bait_luck(
+                None, vp, 6, lambda x, y, d, f: taps.append(d), stop_ev, logs.append, []
+            )
+        self.assertEqual(cd_ok, 0.0)
+        self.assertEqual(taps, ["Mở túi mồi", "Rải Mồi", "Mở túi mồi", "Rải Mồi"])
+
+        # 5. Bảo vệ #3: Popup mở nhưng nút Rải Mồi bị xám (đã max 4 stack) -> KHÔNG bấm Rải Mồi, đóng popup & cooldown
+        taps.clear()
+        seq_grey = [
+            _make_fishing_frame(6, "21", False, False),
+            _make_fishing_frame(6, "21", True, False),
+        ]
+        with mock.patch.object(fishing, "safe_grab", side_effect=seq_grey), \
+             mock.patch.object(fishing, "_sleep_check", return_value=False):
+            cd_grey = fishing._ensure_fishing_bait_luck(
+                None, vp, 8, lambda x, y, d, f: taps.append(d), stop_ev, logs.append, []
+            )
+        self.assertNotIn("Rải Mồi", taps)
+        self.assertEqual(taps, ["Mở túi mồi", "Đóng popup mồi"])
+        self.assertGreater(cd_grey, 0.0)
+
+        # 6. Bảo vệ #4: Bấm Rải Mồi nhưng Luck không tăng -> dừng ngay sau 1 gói, đặt cooldown (không đốt gói 2)
+        taps.clear()
+        seq_stuck = [
+            _make_fishing_frame(6, "21", False, False),
+            _make_fishing_frame(6, "21", True, True),
+            _make_fishing_frame(6, "21", False, False),
+            _make_fishing_frame(6, "21", False, False),
+        ]
+        with mock.patch.object(fishing, "safe_grab", side_effect=seq_stuck), \
+             mock.patch.object(fishing, "_sleep_check", return_value=False):
+            cd_stuck = fishing._ensure_fishing_bait_luck(
+                None, vp, 8, lambda x, y, d, f: taps.append(d), stop_ev, logs.append, []
+            )
+        self.assertEqual(taps.count("Rải Mồi"), 1, "Luck không tăng phải dừng ngay sau 1 gói, không rải tiếp")
+        self.assertGreater(cd_stuck, 0.0)
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestCodeQuality)

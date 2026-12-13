@@ -141,6 +141,39 @@ FISHING_CLAIM_CHECK_INTERVAL_ACTIVE: float = 0.35
 FISHING_CLAIM_CHECK_INTERVAL_IDLE: float = 0.15
 
 # ==============================================================================
+# 4C. CẤU HÌNH TỰ ĐỘNG RẢI MỒI CÂU CÁ (AUTO BAIT / LUCK LEVEL 1..8)
+# ==============================================================================
+# Vùng đọc số Cấp Vận May (1..8) trên biểu tượng Cỏ 4 lá (góc dưới trái)
+FISHING_CLOVER_ROI_REL = (0.055, 0.725, 0.160, 0.795)
+FISHING_CLOVER_DIGIT_MAX_SAT: int = 130
+FISHING_CLOVER_DIGIT_MIN_VAL: int = 230
+FISHING_CLOVER_DIGIT_MATCH_THRESHOLD: float = 0.55
+
+# Tọa độ bấm Túi mồi & vùng đọc số lượng mồi trong kho (góc dưới phải)
+FISHING_BAIT_BTN_REL_X: float = 0.885
+FISHING_BAIT_BTN_REL_Y: float = 0.760
+FISHING_BAIT_COUNT_ROI_REL = (0.815, 0.775, 0.955, 0.815)
+FISHING_BAIT_COUNT_MAX_SAT: int = 65
+FISHING_BAIT_COUNT_MIN_VAL: int = 200
+FISHING_BAIT_COUNT_MATCH_THRESHOLD: float = 0.48
+
+# Popup rải mồi: khung trắng xác nhận popup + nút xanh 'Rải Mồi' (tránh tuyệt đối nút vàng 'Báo cho đội' ở dưới)
+FISHING_BAIT_POPUP_WHITE_ROI_REL = (0.620, 0.445, 0.950, 0.560)
+FISHING_BAIT_POPUP_WHITE_MIN_RATIO: float = 0.40
+FISHING_BAIT_SCATTER_ROI_REL = (0.640, 0.565, 0.940, 0.628)
+FISHING_BAIT_SCATTER_GREEN_MIN_RATIO: float = 0.30
+FISHING_BAIT_SCATTER_BTN_REL_X: float = 0.790
+FISHING_BAIT_SCATTER_BTN_REL_Y: float = 0.596
+FISHING_BAIT_DISMISS_REL_X: float = 0.300
+FISHING_BAIT_DISMISS_REL_Y: float = 0.550
+
+# Thời gian chờ & giới hạn an toàn chống phí mồi
+FISHING_BAIT_POPUP_OPEN_WAIT_SEC: float = 0.45
+FISHING_BAIT_ANIM_WAIT_SEC: float = 2.60
+FISHING_BAIT_RETRY_COOLDOWN_SEC: float = 60.0
+FISHING_BAIT_MAX_PER_PASS: int = 4
+
+# ==============================================================================
 # 5. TOẠ ĐỘ & CẤU HÌNH CHO AUTO RALLY (SA HẢI MÊ THÀNH - GOLDRUSH)
 # ==============================================================================
 # A. Toạ độ tỉ lệ trong Popup Chi Tiết Rally ("Đơn Vị Tiêu Chuẩn / Xung Kích")
