@@ -28,6 +28,8 @@ from modules.rally import run_rally_loop
 from modules.fishing import run_fishing_loop
 from modules.adventure import run_adventure_loop
 from modules.zobo import run_zobo_loop
+from modules.block_puzzle import run_block_puzzle_loop
+from modules.block_puzzle_sim import launch_simulator_window
 
 ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("blue")
@@ -136,14 +138,10 @@ class HelpDialog(ctk.CTkToplevel):
             "  phím tắt (F8 / F9) để điều khiển độc lập · Discord: 9m0m",
         )
         self._add_section(
-            "4. Auto Phiêu Lưu: Chiến lược EV & Đuốc",
-            "• Tối ưu Bạc (EV): Gặp Zobo tự đọc % Thắng & tổng bạc Ba lô ->\n"
-            "  EV dương (lãi > rủi ro mất 30%) bấm Đánh, EV âm bấm Rút Lui.\n"
-            "• EV + Bảo vệ S: Có đồ hạng S -> Rút ngay; chưa có S -> tính theo EV.\n"
-            "• Bảo vệ Grade S: Có S -> Rút; chưa có S -> luôn Đánh (không tính EV).\n"
-            "• Luôn Đánh: Gặp Zobo đánh 100%, bỏ qua kiểm tra Ba lô.\n"
-            "• Nâng đuốc: Chọn tay Lv.1..5 theo mốc Xu Bạc (0/900k/1.9M/5M/14M);\n"
-            "  icon cánh tay Lv.1..3 trên màn hình là cấp đồng đội online.",
+            "4. Auto Phiêu Lưu & Auto Xếp Gạch 8×8",
+            "• Phiêu Lưu (EV): Tự đọc % Thắng & Ba lô để đánh/rút tối ưu Bạc hoặc bảo vệ S.\n"
+            "• Xếp Gạch 8×8: Nhịp kéo Bezier giống người, tự dừng chuẩn quanh mốc 5k–8k điểm.\n"
+            "• Bấm nút 'Mô phỏng' ở tab Xếp Gạch để chạy thử trực quan offline trước khi có Event.",
         )
 
         ctk.CTkButton(
@@ -240,6 +238,27 @@ class AutoApp(ctk.CTk):
             "Test 200× (0 xu)": "dry_run",
         }
         self._zobo_fire_sec_map: Dict[str, float] = self._build_zobo_fire_sec_map(200)
+        self.block_target_score: int = int(getattr(config, "BLOCK_DEFAULT_TARGET_SCORE", 8000))
+        self.block_pace_profile: str = str(getattr(config, "BLOCK_DEFAULT_PACE_PROFILE", "human_fast"))
+        self.block_lift_offset: float = float(getattr(config, "BLOCK_DEFAULT_LIFT_OFFSET_CELLS", 0.0))
+        self._block_target_map: Dict[str, int] = {
+            "8,000 điểm (Khuyên dùng)": 8000,
+            "6,500 điểm": 6500,
+            "5,000 điểm": 5000,
+            "10,000 điểm": 10000,
+            "Không giới hạn": 0,
+        }
+        self._block_pace_map: Dict[str, str] = {
+            "Giống người nhanh (Aim 8k)": "human_fast",
+            "Thoải mái (Aim 5k–6.5k)": "human_relaxed",
+            "Nhanh (Test / 10k+)": "turbo_test",
+        }
+        self._block_lift_map: Dict[str, float] = {
+            "Tự dò (0.0 ô)": 0.0,
+            "+0.75 ô (Nâng nhẹ)": 0.75,
+            "+1.25 ô (Nâng vừa)": 1.25,
+            "+1.75 ô (Nâng cao)": 1.75,
+        }
         self.selected_hotkey: str = getattr(config, "DEFAULT_HOTKEY", "F8")
         self._hotkey_handle = None
 
@@ -604,14 +623,14 @@ class AutoApp(ctk.CTk):
 
         mode_inner = ctk.CTkFrame(mode_track, fg_color="transparent")
         mode_inner.pack(fill="x", padx=3, pady=3)
-        mode_inner.grid_columnconfigure((0, 1, 2, 3), weight=1, uniform="mode_tab")
+        mode_inner.grid_columnconfigure((0, 1, 2, 3, 4), weight=1, uniform="mode_tab")
 
         self.btn_mode_rally = ctk.CTkButton(
             mode_inner,
             text="Rally",
             width=10,
             height=30,
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
             fg_color=ACCENT_BLUE,
             hover_color=ACCENT_BLUE_HOVER,
             corner_radius=6,
@@ -625,7 +644,7 @@ class AutoApp(ctk.CTk):
             text="Câu Cá",
             width=10,
             height=30,
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
             fg_color="transparent",
             hover_color="#182030",
             corner_radius=6,
@@ -639,7 +658,7 @@ class AutoApp(ctk.CTk):
             text="Phiêu Lưu",
             width=10,
             height=30,
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
             fg_color="transparent",
             hover_color="#182030",
             corner_radius=6,
@@ -653,14 +672,28 @@ class AutoApp(ctk.CTk):
             text="Zobo",
             width=10,
             height=30,
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
             fg_color="transparent",
             hover_color="#182030",
             corner_radius=6,
             text_color=TEXT_MUTED,
             command=lambda: self._select_mode("zobo"),
         )
-        self.btn_mode_zobo.grid(row=0, column=3, sticky="ew")
+        self.btn_mode_zobo.grid(row=0, column=3, sticky="ew", padx=(0, 2))
+
+        self.btn_mode_block = ctk.CTkButton(
+            mode_inner,
+            text="Xếp Gạch",
+            width=10,
+            height=30,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            fg_color="transparent",
+            hover_color="#182030",
+            corner_radius=6,
+            text_color=TEXT_MUTED,
+            command=lambda: self._select_mode("block"),
+        )
+        self.btn_mode_block.grid(row=0, column=4, sticky="ew")
 
         # Đường kẻ phân cách mảnh
         ctk.CTkFrame(self.card_control, height=1, fg_color=BORDER_SUBTLE).pack(fill="x", padx=12, pady=(0, 8))
@@ -856,6 +889,105 @@ class AutoApp(ctk.CTk):
             lambda: self._set_zobo_enrage(False),
         )
 
+        # Tùy chọn riêng cho Auto Xếp Gạch 8×8 (Block Puzzle Event)
+        self.row_block_target = ctk.CTkFrame(self.options_container, fg_color="transparent")
+        ctk.CTkLabel(
+            self.row_block_target,
+            text="Mục tiêu",
+            width=64,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            text_color=TEXT_SUBTLE,
+            anchor="w",
+        ).pack(side="left")
+        self.opt_block_target = ctk.CTkOptionMenu(
+            self.row_block_target,
+            values=list(self._block_target_map.keys()),
+            height=28,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            fg_color=BTN_GHOST_BG,
+            button_color=BTN_GHOST_BORDER,
+            button_hover_color=BTN_GHOST_HOVER,
+            dropdown_fg_color=BG_SURFACE,
+            dropdown_hover_color=BTN_GHOST_HOVER,
+            dropdown_text_color=TEXT_PRIMARY,
+            text_color=TEXT_PRIMARY,
+            corner_radius=7,
+            dynamic_resizing=False,
+            command=self._on_block_target_changed,
+        )
+        self.opt_block_target.set("8,000 điểm (Khuyên dùng)")
+        self.opt_block_target.pack(side="left", fill="x", expand=True)
+
+        self.row_block_pace = ctk.CTkFrame(self.options_container, fg_color="transparent")
+        ctk.CTkLabel(
+            self.row_block_pace,
+            text="Nhịp kéo",
+            width=64,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            text_color=TEXT_SUBTLE,
+            anchor="w",
+        ).pack(side="left")
+        self.opt_block_pace = ctk.CTkOptionMenu(
+            self.row_block_pace,
+            values=list(self._block_pace_map.keys()),
+            height=28,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            fg_color=BTN_GHOST_BG,
+            button_color=BTN_GHOST_BORDER,
+            button_hover_color=BTN_GHOST_HOVER,
+            dropdown_fg_color=BG_SURFACE,
+            dropdown_hover_color=BTN_GHOST_HOVER,
+            dropdown_text_color=TEXT_PRIMARY,
+            text_color=TEXT_PRIMARY,
+            corner_radius=7,
+            dynamic_resizing=False,
+            command=self._on_block_pace_changed,
+        )
+        self.opt_block_pace.set("Giống người nhanh (Aim 8k)")
+        self.opt_block_pace.pack(side="left", fill="x", expand=True)
+
+        self.row_block_lift = ctk.CTkFrame(self.options_container, fg_color="transparent")
+        ctk.CTkLabel(
+            self.row_block_lift,
+            text="Nâng tay",
+            width=64,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            text_color=TEXT_SUBTLE,
+            anchor="w",
+        ).pack(side="left")
+        self.opt_block_lift = ctk.CTkOptionMenu(
+            self.row_block_lift,
+            values=list(self._block_lift_map.keys()),
+            height=28,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            fg_color=BTN_GHOST_BG,
+            button_color=BTN_GHOST_BORDER,
+            button_hover_color=BTN_GHOST_HOVER,
+            dropdown_fg_color=BG_SURFACE,
+            dropdown_hover_color=BTN_GHOST_HOVER,
+            dropdown_text_color=TEXT_PRIMARY,
+            text_color=TEXT_PRIMARY,
+            corner_radius=7,
+            dynamic_resizing=False,
+            command=self._on_block_lift_changed,
+        )
+        self.opt_block_lift.set("Tự dò (0.0 ô)")
+        self.opt_block_lift.pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+        self.btn_block_sim = ctk.CTkButton(
+            self.row_block_lift,
+            text="Mô phỏng",
+            width=82,
+            height=28,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            fg_color="#0f766e",
+            hover_color="#115e59",
+            corner_radius=7,
+            text_color="#ffffff",
+            command=self.open_block_simulator,
+        )
+        self.btn_block_sim.pack(side="right")
+
         # 1 dòng gợi ý ngắn gọn duy nhất
         self.lbl_mode_hint = ctk.CTkLabel(
             self.card_control,
@@ -904,6 +1036,16 @@ class AutoApp(ctk.CTk):
             else:
                 tip = "Test 200× quét Shaman & ghi log (0 xu, không bắn)"
             self.lbl_mode_hint.configure(text=tip)
+        elif self.selected_mode == "block":
+            cap_txt = (
+                "ADB ngầm"
+                if self.capture_mode == "adb"
+                else "MSS + Win32 Ngầm (không chiếm chuột)"
+            )
+            t_txt = f"~{self.block_target_score:,}đ" if self.block_target_score > 0 else "Không giới hạn"
+            self.lbl_mode_hint.configure(
+                text=f"Aim {t_txt} · Bấm 'Mô phỏng' để test offline giống video · {cap_txt}"
+            )
         else:
             cap_txt = (
                 "ADB ngầm (thu nhỏ/che vẫn chạy, tắt Eco Mode)"
@@ -922,6 +1064,9 @@ class AutoApp(ctk.CTk):
         self.row_zobo_submode.pack_forget()
         self.row_zobo_fire.pack_forget()
         self.row_zobo_enrage.pack_forget()
+        self.row_block_target.pack_forget()
+        self.row_block_pace.pack_forget()
+        self.row_block_lift.pack_forget()
 
         if self.selected_mode == "rally":
             self.row_capture.pack(fill="x", pady=(0, 4))
@@ -938,6 +1083,11 @@ class AutoApp(ctk.CTk):
                 self.row_zobo_fire.pack(fill="x", pady=(0, 6))
             if self.zobo_submode in ("farm_1x", "hunt_200x", "hunt_500x", "hunt_1000x"):
                 self.row_zobo_enrage.pack(fill="x", pady=(0, 6))
+            self.row_capture.pack(fill="x", pady=(0, 4))
+        elif self.selected_mode == "block":
+            self.row_block_target.pack(fill="x", pady=(0, 5))
+            self.row_block_pace.pack(fill="x", pady=(0, 5))
+            self.row_block_lift.pack(fill="x", pady=(0, 5))
             self.row_capture.pack(fill="x", pady=(0, 4))
 
         self._update_mode_hint()
@@ -1007,6 +1157,45 @@ class AutoApp(ctk.CTk):
         self._refresh_zobo_fire_labels()
         self._update_mode_hint()
 
+    def _on_block_target_changed(self, label: str) -> None:
+        if self.is_running:
+            return
+        self.block_target_score = int(
+            self._block_target_map.get(label, getattr(config, "BLOCK_DEFAULT_TARGET_SCORE", 8000))
+        )
+        self.log(f"Xếp Gạch: Mục tiêu -> {label}")
+        self._update_mode_hint()
+
+    def _on_block_pace_changed(self, label: str) -> None:
+        if self.is_running:
+            return
+        self.block_pace_profile = str(
+            self._block_pace_map.get(label, getattr(config, "BLOCK_DEFAULT_PACE_PROFILE", "human_fast"))
+        )
+        self.log(f"Xếp Gạch: Nhịp kéo -> {label}")
+        self._update_mode_hint()
+
+    def _on_block_lift_changed(self, label: str) -> None:
+        if self.is_running:
+            return
+        self.block_lift_offset = float(
+            self._block_lift_map.get(label, getattr(config, "BLOCK_DEFAULT_LIFT_OFFSET_CELLS", 0.0))
+        )
+        self.log(f"Xếp Gạch: Nâng tay -> {label}")
+        self._update_mode_hint()
+
+    def open_block_simulator(self) -> None:
+        """Mở cửa sổ mô phỏng Event Xếp Gạch 8×8 để kiểm thử trực quan offline."""
+        self.log(
+            f"Mở Mô Phỏng Xếp Gạch 8×8 · Mục tiêu: {self.block_target_score:,}đ · Nhịp: {self.block_pace_profile}"
+        )
+        launch_simulator_window(
+            parent=self,
+            target_score=self.block_target_score,
+            pace_profile=self.block_pace_profile,
+            log_cb=self.log,
+        )
+
     def _on_adventure_strategy_changed(self, label: str) -> None:
         if self.is_running:
             return
@@ -1071,6 +1260,7 @@ class AutoApp(ctk.CTk):
         self.btn_mode_fishing.configure(**inactive_cfg)
         self.btn_mode_adventure.configure(**inactive_cfg)
         self.btn_mode_zobo.configure(**inactive_cfg)
+        self.btn_mode_block.configure(**inactive_cfg)
 
         if mode == "rally":
             self.btn_mode_rally.configure(**active_cfg)
@@ -1084,6 +1274,9 @@ class AutoApp(ctk.CTk):
         elif mode == "zobo":
             self.btn_mode_zobo.configure(**active_cfg)
             self.log("Chế độ: Auto Zobo Shooter")
+        elif mode == "block":
+            self.btn_mode_block.configure(**active_cfg)
+            self.log("Chế độ: Auto Xếp Gạch 8×8 (Human-like)")
 
         self._refresh_option_rows()
 
@@ -1459,7 +1652,7 @@ class AutoApp(ctk.CTk):
     def test_single_click(self) -> None:
         use_win32_test = (
             (self.selected_mode == "fishing" and self.fishing_click_mode == "win32_bg")
-            or (self.selected_mode in ("rally", "adventure", "zobo") and self.capture_mode == "mss")
+            or (self.selected_mode in ("rally", "adventure", "zobo", "block") and self.capture_mode == "mss")
         )
         if use_win32_test:
             if self.selected_hwnd is None:
@@ -1533,6 +1726,7 @@ class AutoApp(ctk.CTk):
             self.btn_mode_fishing,
             self.btn_mode_adventure,
             self.btn_mode_zobo,
+            self.btn_mode_block,
             self.btn_cap_mss,
             self.btn_cap_adb,
             self.opt_fishing_mode,
@@ -1543,6 +1737,10 @@ class AutoApp(ctk.CTk):
             self.opt_zobo_fire,
             self.btn_zobo_enrage_on,
             self.btn_zobo_enrage_off,
+            self.opt_block_target,
+            self.opt_block_pace,
+            self.opt_block_lift,
+            self.btn_block_sim,
         ):
             widget.configure(state=state)
 
@@ -1553,14 +1751,14 @@ class AutoApp(ctk.CTk):
         mode = self.selected_mode
         needs_adb = (
             (mode == "fishing" and self.fishing_click_mode == "adb")
-            or (mode in ("rally", "adventure", "zobo") and self.capture_mode == "adb")
+            or (mode in ("rally", "adventure", "zobo", "block") and self.capture_mode == "adb")
         )
         if needs_adb and not self.adb.active_serial:
             self.log("Chưa kết nối ADB. Bấm Quét lại hoặc chọn cổng ADB.")
             return
 
         needs_visible_window = (mode == "fishing") or (
-            mode in ("rally", "adventure", "zobo") and self.capture_mode == "mss"
+            mode in ("rally", "adventure", "zobo", "block") and self.capture_mode == "mss"
         )
         if needs_visible_window and self.selected_hwnd is None:
             self.log("Chưa chọn cửa sổ giả lập (hoặc chuyển sang Chạy ngầm ADB).")
@@ -1582,6 +1780,7 @@ class AutoApp(ctk.CTk):
             "fishing": "Auto Câu Cá",
             "adventure": "Auto Phiêu Lưu",
             "zobo": "Auto Zobo",
+            "block": "Auto Xếp Gạch 8×8",
         }
         conn_info = (
             f"ADB ({self.adb.active_serial})"
@@ -1638,6 +1837,18 @@ class AutoApp(ctk.CTk):
                         max_fire_sec=self.zobo_max_fire_sec,
                         use_enrage_200x=self.zobo_use_enrage,
                         use_enrage_1x=self.zobo_use_enrage,
+                        get_hwnd_func=lambda: self.selected_hwnd,
+                    )
+                elif mode == "block":
+                    run_block_puzzle_loop(
+                        self.adb,
+                        self.get_current_viewport,
+                        self.stop_event,
+                        self.log,
+                        capture_mode=self.capture_mode,
+                        target_score=self.block_target_score,
+                        pace_profile=self.block_pace_profile,
+                        lift_offset_cells=self.block_lift_offset,
                         get_hwnd_func=lambda: self.selected_hwnd,
                     )
             except Exception as e:

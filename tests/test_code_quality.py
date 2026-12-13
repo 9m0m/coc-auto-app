@@ -1035,6 +1035,44 @@ class TestCodeQuality(unittest.TestCase):
         self.assertEqual(cd_un, 0.0)
         self.assertTrue(any("Cỏ 4 lá" in m and "bỏ qua rải mồi" in m for m in logs))
 
+    def test_block_puzzle_config_vision_and_simulation(self):
+        """Kiểm tra cấu hình, thị giác 8×8, OCR điểm, AI Solver và mô phỏng khép kín Auto Xếp Gạch."""
+        from modules import block_puzzle
+        from modules.block_puzzle_sim import BlockPuzzleSimEngine, SIM_PIECE_CATALOG, SimPiece, run_headless_simulation
+
+        # 1. Kiểm tra schema config cho Xếp Gạch
+        for attr in (
+            "BLOCK_GRID_SIZE",
+            "BLOCK_TRAY_SLOT_COUNT",
+            "BLOCK_BOARD_ROI_REL",
+            "BLOCK_TRAY_ROI_REL",
+            "BLOCK_SCORE_ROI_REL",
+            "BLOCK_DEFAULT_TARGET_SCORE",
+            "BLOCK_PACE_PROFILES",
+        ):
+            self.assertTrue(hasattr(config, attr), f"Thiếu hằng số {attr} trong config.py")
+
+        # 2. Kiểm tra OpenCV đọc chuẩn 100% toàn bộ 28 hình polyomino trong khay & OCR điểm số
+        sim = BlockPuzzleSimEngine(seed=7)
+        for idx, shape in enumerate(SIM_PIECE_CATALOG):
+            rows = max(r for r, _ in shape) + 1
+            cols = max(c for _, c in shape) + 1
+            sim.tray[0] = SimPiece(cells=shape, color_idx=(idx % 4) + 1, rows=rows, cols=cols)
+            sim.score = 1234 + idx * 250
+            frame = sim.render_frame(draw_debug_overlay=False)
+            obs = block_puzzle.observe_block_frame(frame)
+            self.assertTrue(obs.active, f"Không nhận diện được màn Xếp Gạch ở hình #{idx}")
+            self.assertIsNotNone(obs.tray[0], f"Không đọc được mảnh #{idx}: {shape}")
+            self.assertEqual(obs.tray[0].cells, shape, f"Đọc sai hình #{idx}: {obs.tray[0].cells} != {shape}")
+            self.assertEqual(obs.score, sim.score, f"OCR điểm sai: {obs.score} != {sim.score}")
+
+        # 3. Kiểm tra mô phỏng khép kín đạt mục tiêu ~8,000 điểm trong 60s với 0 sai số vision
+        summary = run_headless_simulation(target_score=8000, pace_profile="human_fast", seed=123)
+        self.assertTrue(summary.target_reached, f"Mô phỏng 8k chưa đạt mục tiêu: {summary}")
+        self.assertEqual(summary.vision_mismatches, 0, f"Có lỗi đọc Vision/OCR: {summary}")
+        self.assertGreaterEqual(summary.final_score, 7700)
+        self.assertLessEqual(summary.final_score, 10500)
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestCodeQuality)

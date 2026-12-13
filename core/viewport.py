@@ -639,11 +639,13 @@ def post_background_swipe(
     settle_ms: Optional[int] = None,
     stop_event: Any = None,
     expected_vp: Optional[Tuple[int, int, int, int]] = None,
+    arc_px: int = 0,
 ) -> Tuple[bool, int]:
     """
     Vuốt ngầm qua Win32 PostMessageW (không chiếm chuột).
     Với thao tác cuộn êm (duration_ms >= 300), tự giữ yên một nhịp ngắn ở điểm cuối
     để triệt tiêu quán tính fling trước khi nhả chuột.
+    Tham số arc_px != 0 tạo đường cong Bezier nhẹ mô phỏng thao tác kéo tay tự nhiên.
     """
     if _user32_bg is None or not parent_hwnd:
         return False, -1
@@ -674,6 +676,16 @@ def post_background_swipe(
     steps = max(4, int(round(eff_duration_ms / float(step_ms))))
     step_sleep = (eff_duration_ms / 1000.0) / float(steps)
 
+    # Điểm điều khiển Bezier bậc 2 lệch vuông góc hướng kéo (mô phỏng đường kéo tay người)
+    ctrl_x = 0.5 * (x1 + x2)
+    ctrl_y = 0.5 * (y1 + y2)
+    if arc_px != 0:
+        dx = float(x2 - x1)
+        dy = float(y2 - y1)
+        dist = max(1.0, (dx * dx + dy * dy) ** 0.5)
+        ctrl_x += (-dy / dist) * float(arc_px)
+        ctrl_y += (dx / dist) * float(arc_px)
+
     _wake_bg_window(parent_hwnd, target_hwnd)
 
     lp_start = _make_lparam(x1, y1)
@@ -690,9 +702,18 @@ def post_background_swipe(
         for i in range(1, steps + 1):
             if stop_event is not None and stop_event.is_set():
                 break
-            frac = i / float(steps)
-            cur_x = int(round(x1 + (x2 - x1) * frac))
-            cur_y = int(round(y1 + (y2 - y1) * frac))
+            t = i / float(steps)
+            if arc_px != 0:
+                # Ease-out nhẹ giống ngón tay người giảm tốc khi sắp đặt mảnh
+                u = 1.0 - (1.0 - t) * (1.0 - t)
+                inv = 1.0 - u
+                raw_x = inv * inv * x1 + 2.0 * inv * u * ctrl_x + u * u * x2
+                raw_y = inv * inv * y1 + 2.0 * inv * u * ctrl_y + u * u * y2
+            else:
+                raw_x = x1 + (x2 - x1) * t
+                raw_y = y1 + (y2 - y1) * t
+            cur_x = max(0, min(cw - 1, int(round(raw_x))))
+            cur_y = max(0, min(ch - 1, int(round(raw_y))))
             last_x, last_y = cur_x, cur_y
             _user32_bg.PostMessageW(target_hwnd, WM_MOUSEMOVE, MK_LBUTTON, _make_lparam(cur_x, cur_y))
             time.sleep(step_sleep)

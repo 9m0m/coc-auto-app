@@ -32,6 +32,8 @@ a = Analysis(
         'modules.fishing',
         'modules.adventure',
         'modules.zobo',
+        'modules.block_puzzle',
+        'modules.block_puzzle_sim',
         'assets',
         'pywinstyles',
     ],
