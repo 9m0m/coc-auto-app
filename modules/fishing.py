@@ -738,7 +738,10 @@ def _ensure_fishing_bait_luck(
 
     max_per_pass = int(getattr(config, "FISHING_BAIT_MAX_PER_PASS", 4))
     open_wait = float(getattr(config, "FISHING_BAIT_POPUP_OPEN_WAIT_SEC", 0.45))
+    open_retries = max(1, int(getattr(config, "FISHING_BAIT_POPUP_OPEN_RETRIES", 3)))
+    open_retry_wait = float(getattr(config, "FISHING_BAIT_POPUP_RETRY_WAIT_SEC", 0.60))
     anim_wait = float(getattr(config, "FISHING_BAIT_ANIM_WAIT_SEC", 2.60))
+    next_bag_delay = float(getattr(config, "FISHING_BAIT_NEXT_BAG_DELAY_SEC", 0.85))
 
     bag_x = int(gw_l + gw_w * float(getattr(config, "FISHING_BAIT_BTN_REL_X", 0.885)))
     bag_y = int(gw_t + gw_h * float(getattr(config, "FISHING_BAIT_BTN_REL_Y", 0.760)))
@@ -764,16 +767,33 @@ def _ensure_fishing_bait_luck(
             bait_txt = str(bait_cnt) if bait_cnt is not None else "?"
             log_cb(f"Cỏ 4 lá: Luck {cur_luck}/{target_luck} (mồi: {bait_txt}) -> mở túi rải mồi")
 
-        # 1. Mở popup túi mồi
-        tap_fn(bag_x, bag_y, "Mở túi mồi", False)
-        if _sleep_check(open_wait, stop_event):
-            return 0.0
+        # 1. Mở popup túi mồi (thử lại tối đa 3 lần đề phòng game còn khóa input ở cuối animation rải mồi)
+        popup_open = False
+        scatter_green = False
+        white_ratio = 0.0
+        green_ratio = 0.0
+        for open_try in range(open_retries):
+            if open_try > 0:
+                if _sleep_check(open_retry_wait, stop_event):
+                    return 0.0
+                # Kiểm tra trước xem popup có vừa bật trễ không để tránh bấm lại làm đóng popup
+                late_img = safe_grab(sct, vp_box)
+                popup_open, scatter_green, white_ratio, green_ratio = inspect_bait_popup(late_img)
+                if popup_open:
+                    break
 
-        popup_img = safe_grab(sct, vp_box)
-        popup_open, scatter_green, white_ratio, green_ratio = inspect_bait_popup(popup_img)
+            tap_fn(bag_x, bag_y, "Mở túi mồi", False)
+            if _sleep_check(open_wait, stop_event):
+                return 0.0
+
+            popup_img = safe_grab(sct, vp_box)
+            popup_open, scatter_green, white_ratio, green_ratio = inspect_bait_popup(popup_img)
+            if popup_open:
+                break
+
         if not popup_open:
             log_cb(
-                f"Mở túi mồi chưa thấy khung popup (trắng={white_ratio:.2f}, VP {gw_w}x{gw_h}) -> tạm nghỉ 60s"
+                f"Mở túi mồi chưa thấy khung popup sau {open_retries} lần (trắng={white_ratio:.2f}, VP {gw_w}x{gw_h}) -> tạm nghỉ 60s"
             )
             return time.time() + retry_cd
         if not scatter_green:
@@ -817,6 +837,14 @@ def _ensure_fishing_bait_luck(
         if status_logged_ref is not None:
             status_logged_ref.clear()
             status_logged_ref.append(True)
+
+        # Nghỉ ngắn để game mở khóa hoàn toàn thao tác UI sau hiệu ứng chớp Cỏ 4 lá trước khi rải gói tiếp
+        if cur_luck < target_luck and next_bag_delay > 0.0:
+            if _sleep_check(next_bag_delay, stop_event):
+                return 0.0
+            fresh_img = safe_grab(sct, vp_box)
+            if fresh_img is not None and fresh_img.size > 0:
+                vp_img = fresh_img
 
     return 0.0
 
@@ -1325,37 +1353,42 @@ def run_fishing_loop(
             if _sleep_check(1.0, stop_event):
                 break
 
+            def _is_back_on_fishing_screen() -> bool:
+                s_bgr = safe_grab(sct, scan_box)
+                if s_bgr is None:
+                    return False
+                det_chk = detect_fishing_button(
+                    s_bgr,
+                    scan_box["left"],
+                    scan_box["top"],
+                    ref_rel=(adaptive_btn_rel_x, adaptive_btn_rel_y),
+                    gw_vp=vp,
+                )
+                return det_chk is not None
+
             # Chuỗi chạm 3 điểm an toàn đa tầng (Tâm thẻ -> Nút giữa -> Nút đáy)
+            # Dừng NGAY khi nút tròn câu cá xuất hiện lại trên bờ để tránh bấm đè thả cần (bỏ qua bước kiểm tra mồi)
             for attempt in range(4):
+                if _is_back_on_fishing_screen():
+                    break
+
                 _tap(card_screen_x, card_screen_y, "Đóng thẻ bài")
                 if _sleep_check(0.25, stop_event):
+                    break
+                if _is_back_on_fishing_screen():
                     break
 
                 _tap(card_screen_x, card_confirm_y, "Xác nhận giữa")
                 if _sleep_check(0.25, stop_event):
                     break
-
-                _tap(claim_screen_x, claim_screen_y, "Nhận Ngay")
-                if _sleep_check(0.35, stop_event):
+                if _is_back_on_fishing_screen():
                     break
 
-                claim_bgr = safe_grab(sct, claim_box)
-                has_green = False
-                if claim_bgr is not None:
-                    c_hsv = cv2.cvtColor(claim_bgr, cv2.COLOR_BGR2HSV)
-                    c_green = cv2.inRange(
-                        c_hsv,
-                        np.array(config.HSV_READY_GREEN_LOWER, dtype=np.uint8),
-                        np.array(config.HSV_READY_GREEN_UPPER, dtype=np.uint8),
-                    )
-                    has_green = np.count_nonzero(c_green) > 250
-
-                if not has_green and attempt >= 1:
-                    btn_bgr_chk = safe_grab(sct, btn_box)
-                    if btn_bgr_chk is not None:
-                        chk_g, chk_gr, chk_p = analyze_button_colors(btn_bgr_chk)
-                        if chk_g > config.GREEN_PX_THRESHOLD or chk_gr > config.GREY_PX_THRESHOLD:
-                            break
+                _tap(claim_screen_x, claim_screen_y, "Nhận Ngay")
+                if _sleep_check(0.45, stop_event):
+                    break
+                if _is_back_on_fishing_screen():
+                    break
 
             fish_count += 1
             log_cb(f"Xong cá #{fish_count}")

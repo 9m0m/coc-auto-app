@@ -973,14 +973,18 @@ class TestCodeQuality(unittest.TestCase):
         self.assertEqual(len(taps), 0)
         self.assertEqual(cd8, 0.0)
 
-        # 4. Rải thành công từ Luck 4 -> 5 -> 6 (đích = 6): bấm đúng 2 gói (Mở + Rải x2) rồi dừng
+        # 4. Rải thành công từ Luck 4 -> 5 -> 6 (đích = 6):
+        # Giả lập gói 2 bị game khóa animation ở lần bấm mở đầu tiên -> tự thử lại lần 2 mở được popup và rải đủ 2 gói
         taps.clear()
         logs.clear()
         seq_ok = [
             _make_fishing_frame(4, "21", False, False),  # initial
-            _make_fishing_frame(4, "21", True, True),    # popup 1
+            _make_fishing_frame(4, "21", True, True),    # popup bag 1
             _make_fishing_frame(5, "20", False, False),  # after bag 1 -> Luck 5
-            _make_fishing_frame(5, "20", True, True),    # popup 2
+            _make_fishing_frame(5, "20", False, False),  # fresh frame after next_bag_delay
+            _make_fishing_frame(5, "20", False, False),  # bag 2 try 1: animation vẫn khóa chưa mở popup
+            _make_fishing_frame(5, "20", False, False),  # bag 2 late check before try 2: vẫn chưa mở
+            _make_fishing_frame(5, "20", True, True),    # bag 2 try 2: popup mở thành công!
             _make_fishing_frame(6, "19", False, False),  # after bag 2 -> Luck 6 (đạt mục tiêu!)
         ]
         with mock.patch.object(fishing, "safe_grab", side_effect=seq_ok), \
@@ -989,7 +993,7 @@ class TestCodeQuality(unittest.TestCase):
                 None, vp, 6, lambda x, y, d, f: taps.append(d), stop_ev, logs.append, []
             )
         self.assertEqual(cd_ok, 0.0)
-        self.assertEqual(taps, ["Mở túi mồi", "Rải Mồi", "Mở túi mồi", "Rải Mồi"])
+        self.assertEqual(taps, ["Mở túi mồi", "Rải Mồi", "Mở túi mồi", "Mở túi mồi", "Rải Mồi"])
 
         # 5. Bảo vệ #3: Popup mở nhưng nút Rải Mồi bị xám (đã max 4 stack) -> KHÔNG bấm Rải Mồi, đóng popup & cooldown
         taps.clear()
