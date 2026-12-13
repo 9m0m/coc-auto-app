@@ -1035,6 +1035,27 @@ class TestCodeQuality(unittest.TestCase):
         self.assertEqual(cd_un, 0.0)
         self.assertTrue(any("Cỏ 4 lá" in m and "bỏ qua rải mồi" in m for m in logs))
 
+        # 8. Bảo vệ #6: Nút tròn xanh trên bờ (trùng mép y=0.87) không được bị claim_box cướp state,
+        # và nút câu ở khung lớn 900x1600 không bị nhiễu tím nhỏ trong icon cần câu đánh lừa
+        for w, h in ((386, 717), (900, 1600)):
+            shore = np.full((h, w, 3), (200, 180, 120), dtype=np.uint8)
+            cx_b, cy_b = int(w * 0.50), int(h * 0.815)
+            rad = int(w * 0.13)
+            cv2.circle(shore, (cx_b, cy_b), rad, (60, 210, 90), -1)
+            # Thêm chấm tím nhỏ (icon cần câu) ở giữa nút xanh
+            cv2.circle(shore, (cx_b - int(rad * 0.2), cy_b), max(4, int(rad * 0.09)), (180, 40, 200), -1)
+            sl, st = int(w * config.BUTTON_SCAN_REL_X_MIN), int(h * config.BUTTON_SCAN_REL_Y_MIN)
+            sr, sb = int(w * config.BUTTON_SCAN_REL_X_MAX), int(h * config.BUTTON_SCAN_REL_Y_MAX)
+            det_s = fishing.detect_fishing_button(shore[st:sb, sl:sr], sl, st, gw_vp=(0, 0, w, h))
+            self.assertIsNotNone(det_s, f"Không nhận ra nút tròn xanh trên bờ tại {w}x{h}")
+            self.assertEqual(det_s[2], "green", f"Bị nhận nhầm màu nút tại {w}x{h}: {det_s}")
+
+            # Popup Nhận Ngay thật (hình chữ nhật ngang dẹt) -> detect_fishing_button phải trả None
+            pop = np.full((h, w, 3), (30, 25, 40), dtype=np.uint8)
+            pop[int(h * 0.845) : int(h * 0.895), int(w * 0.25) : int(w * 0.75)] = (50, 210, 80)
+            det_p = fishing.detect_fishing_button(pop[st:sb, sl:sr], sl, st, gw_vp=(0, 0, w, h))
+            self.assertIsNone(det_p, f"Nút chữ nhật Nhận Ngay không được nhận nhầm thành nút tròn tại {w}x{h}")
+
     def test_block_puzzle_config_vision_and_simulation(self):
         """Kiểm tra cấu hình, thị giác 8×8, OCR điểm, AI Solver và mô phỏng khép kín Auto Xếp Gạch."""
         from modules import block_puzzle

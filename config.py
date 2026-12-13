@@ -139,6 +139,8 @@ FISHING_YELLOW_LOCK_MAX_SHIFT_RATIO: float = 0.080
 FISHING_YELLOW_LOCK_MIN_OVERLAP_RATIO: float = 0.45
 FISHING_CLAIM_CHECK_INTERVAL_ACTIVE: float = 0.35
 FISHING_CLAIM_CHECK_INTERVAL_IDLE: float = 0.15
+FISHING_BTN_MIN_AREA_RATIO: float = 0.060
+FISHING_BTN_MIN_DIM_RATIO: float = 0.250
 
 # ==============================================================================
 # 4C. CẤU HÌNH TỰ ĐỘNG RẢI MỒI CÂU CÁ (AUTO BAIT / LUCK LEVEL 1..8)

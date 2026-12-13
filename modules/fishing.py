@@ -216,6 +216,15 @@ def detect_fishing_button(
         hsv = cv2.cvtColor(scan_bgr, cv2.COLOR_BGR2HSV)
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
         sh, sw = scan_bgr.shape[:2]
+        min_btn_area = max(
+            150,
+            int(float(sw * sh) * float(getattr(config, "FISHING_BTN_MIN_AREA_RATIO", 0.060))),
+        )
+        min_grey_area = max(250, min_btn_area)
+        min_btn_dim = max(
+            22,
+            int(float(min(sw, sh)) * float(getattr(config, "FISHING_BTN_MIN_DIM_RATIO", 0.250))),
+        )
 
         ref_x, ref_y = None, None
         if ref_rel and ref_rel[0] is not None and ref_rel[1] is not None and gw_vp:
@@ -233,16 +242,16 @@ def detect_fishing_button(
             np.array(config.HSV_BITE_PURPLE_LOWER, dtype=np.uint8),
             np.array(config.HSV_BITE_PURPLE_UPPER, dtype=np.uint8),
         )
-        if np.count_nonzero(purple_mask) > 150:
+        if np.count_nonzero(purple_mask) >= min_btn_area:
             clean_p = cv2.morphologyEx(purple_mask, cv2.MORPH_CLOSE, kernel)
             contours, _ = cv2.findContours(clean_p, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             p_candidates = []
             for c in contours:
                 area = cv2.contourArea(c)
-                if area >= 150:
+                if area >= min_btn_area:
                     x, y, bw, bh = cv2.boundingRect(c)
                     aspect_ratio = float(bw) / float(bh) if bh > 0 else 0
-                    if 0.65 <= aspect_ratio <= 1.50 and bw >= 22 and bh >= 22 and bw <= sw * 0.9 and bh <= sh * 0.9:
+                    if 0.65 <= aspect_ratio <= 1.50 and bw >= min_btn_dim and bh >= min_btn_dim and bw <= sw * 0.96 and bh <= sh * 0.96:
                         M = cv2.moments(c)
                         cx = int(M["m10"] / M["m00"]) if M["m00"] > 0 else x + bw // 2
                         cy = int(M["m01"] / M["m00"]) if M["m00"] > 0 else y + bh // 2
@@ -261,16 +270,16 @@ def detect_fishing_button(
             np.array(config.HSV_READY_GREEN_LOWER, dtype=np.uint8),
             np.array(config.HSV_READY_GREEN_UPPER, dtype=np.uint8),
         )
-        if np.count_nonzero(green_mask) > 150:
+        if np.count_nonzero(green_mask) >= min_btn_area:
             clean_g = cv2.morphologyEx(green_mask, cv2.MORPH_CLOSE, kernel)
             contours, _ = cv2.findContours(clean_g, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             g_candidates = []
             for c in contours:
                 area = cv2.contourArea(c)
-                if area >= 150:
+                if area >= min_btn_area:
                     x, y, bw, bh = cv2.boundingRect(c)
                     aspect_ratio = float(bw) / float(bh) if bh > 0 else 0
-                    if 0.65 <= aspect_ratio <= 1.50 and bw >= 22 and bh >= 22 and bw <= sw * 0.9 and bh <= sh * 0.9:
+                    if 0.65 <= aspect_ratio <= 1.50 and bw >= min_btn_dim and bh >= min_btn_dim and bw <= sw * 0.96 and bh <= sh * 0.96:
                         M = cv2.moments(c)
                         cx = int(M["m10"] / M["m00"]) if M["m00"] > 0 else x + bw // 2
                         cy = int(M["m01"] / M["m00"]) if M["m00"] > 0 else y + bh // 2
@@ -292,17 +301,17 @@ def detect_fishing_button(
             & (v_channel <= config.GREY_VALUE_MAX)
         ).astype(np.uint8) * 255
 
-        if np.count_nonzero(grey_mask) > 250:
+        if np.count_nonzero(grey_mask) >= min_grey_area:
             clean_grey = cv2.morphologyEx(grey_mask, cv2.MORPH_CLOSE, kernel)
             contours, _ = cv2.findContours(clean_grey, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             grey_candidates = []
             for c in contours:
                 area = cv2.contourArea(c)
-                if area >= 250:
+                if area >= min_grey_area:
                     x, y, bw, bh = cv2.boundingRect(c)
                     aspect_ratio = float(bw) / float(bh) if bh > 0 else 0
                     fill_ratio = area / float(bw * bh) if (bw * bh) > 0 else 0
-                    if 0.65 <= aspect_ratio <= 1.50 and bw >= 24 and bh >= 24 and bw <= sw * 0.9 and bh <= sh * 0.9 and fill_ratio >= 0.35:
+                    if 0.65 <= aspect_ratio <= 1.50 and bw >= min_btn_dim and bh >= min_btn_dim and bw <= sw * 0.96 and bh <= sh * 0.96 and fill_ratio >= 0.35:
                         M = cv2.moments(c)
                         cx = int(M["m10"] / M["m00"]) if M["m00"] > 0 else x + bw // 2
                         cy = int(M["m01"] / M["m00"]) if M["m00"] > 0 else y + bh // 2
@@ -921,21 +930,7 @@ def run_fishing_loop(
         # BƯỚC 1: CHUẨN BỊ QUĂNG CẦN (READY_TO_CAST)
         # =========================================================
         if state == "READY_TO_CAST":
-            # 1. Ưu tiên kiểm tra và giải phóng nút "Nhận Ngay" trước
-            claim_bgr = safe_grab(sct, claim_box)
-            if claim_bgr is not None:
-                c_hsv = cv2.cvtColor(claim_bgr, cv2.COLOR_BGR2HSV)
-                c_green = cv2.inRange(
-                    c_hsv,
-                    np.array(config.HSV_READY_GREEN_LOWER, dtype=np.uint8),
-                    np.array(config.HSV_READY_GREEN_UPPER, dtype=np.uint8),
-                )
-                if np.count_nonzero(c_green) > 300:
-                    log_cb("[Phục hồi] Phát hiện nút Nhận Ngay -> Nhận thưởng!")
-                    state = "CLAIM_REWARD"
-                    continue
-
-            # 2. Tự động thích ứng vị trí nút câu cá qua dải quét đáy màn hình
+            # 1. Nhận diện nút tròn câu cá TRƯỚC (vì mép dưới nút tròn xanh trùng vùng y=0.87 của claim_box)
             scan_bgr = safe_grab(sct, scan_box)
             bgr = None
             det_col = None
@@ -975,6 +970,21 @@ def run_fishing_loop(
                         and (rel_t + box_sz) <= scan_box["height"]
                     ):
                         bgr = scan_bgr[rel_t : rel_t + box_sz, rel_l : rel_l + box_sz]
+
+            # 2. Chỉ kiểm tra nút hình chữ nhật "Nhận Ngay" khi KHÔNG có nút tròn câu cá
+            if det_col is None:
+                claim_bgr = safe_grab(sct, claim_box)
+                if claim_bgr is not None:
+                    c_hsv = cv2.cvtColor(claim_bgr, cv2.COLOR_BGR2HSV)
+                    c_green = cv2.inRange(
+                        c_hsv,
+                        np.array(config.HSV_READY_GREEN_LOWER, dtype=np.uint8),
+                        np.array(config.HSV_READY_GREEN_UPPER, dtype=np.uint8),
+                    )
+                    if np.count_nonzero(c_green) > 300:
+                        log_cb("[Phục hồi] Phát hiện nút Nhận Ngay -> Nhận thưởng!")
+                        state = "CLAIM_REWARD"
+                        continue
 
             if bgr is None:
                 bgr = safe_grab(sct, btn_box)
@@ -1051,22 +1061,7 @@ def run_fishing_loop(
         # BƯỚC 2: CHỜ CÁ CẮN CÂU (WAITING_BITE)
         # =========================================================
         elif state == "WAITING_BITE":
-            if now - last_claim_check_waiting > 0.35:
-                last_claim_check_waiting = now
-                claim_bgr = safe_grab(sct, claim_box)
-                if claim_bgr is not None:
-                    c_hsv = cv2.cvtColor(claim_bgr, cv2.COLOR_BGR2HSV)
-                    c_green = cv2.inRange(
-                        c_hsv,
-                        np.array(config.HSV_READY_GREEN_LOWER, dtype=np.uint8),
-                        np.array(config.HSV_READY_GREEN_UPPER, dtype=np.uint8),
-                    )
-                    if np.count_nonzero(c_green) > 300:
-                        log_cb(f"[Phục hồi] Nút Nhận Ngay xuất hiện khi đang chờ -> Nhận thưởng!")
-                        state = "CLAIM_REWARD"
-                        continue
-
-            # 2. Tự động thích ứng vị trí nút câu cá trong dải đáy màn hình
+            # 1. Tự động thích ứng vị trí nút câu cá trong dải đáy màn hình TRƯỚC
             scan_bgr = safe_grab(sct, scan_box)
             bgr = None
             det_col = None
@@ -1105,6 +1100,22 @@ def run_fishing_loop(
                         and (rel_t + box_sz) <= scan_box["height"]
                     ):
                         bgr = scan_bgr[rel_t : rel_t + box_sz, rel_l : rel_l + box_sz]
+
+            # 2. Chỉ kiểm tra nút "Nhận Ngay" khi nút tròn câu cá không còn trên màn hình
+            if det_col is None and (now - last_claim_check_waiting > 0.35):
+                last_claim_check_waiting = now
+                claim_bgr = safe_grab(sct, claim_box)
+                if claim_bgr is not None:
+                    c_hsv = cv2.cvtColor(claim_bgr, cv2.COLOR_BGR2HSV)
+                    c_green = cv2.inRange(
+                        c_hsv,
+                        np.array(config.HSV_READY_GREEN_LOWER, dtype=np.uint8),
+                        np.array(config.HSV_READY_GREEN_UPPER, dtype=np.uint8),
+                    )
+                    if np.count_nonzero(c_green) > 300:
+                        log_cb("[Phục hồi] Nút Nhận Ngay xuất hiện khi đang chờ -> Nhận thưởng!")
+                        state = "CLAIM_REWARD"
+                        continue
 
             if bgr is None:
                 bgr = safe_grab(sct, btn_box)
