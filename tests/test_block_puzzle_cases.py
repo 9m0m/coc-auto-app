@@ -16,7 +16,7 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from modules import block_puzzle
-from modules.block_puzzle_sim import BlockPuzzleSimEngine, run_headless_simulation
+from modules.block_puzzle_sim import run_headless_simulation
 
 
 class TestBlockPuzzleCases(unittest.TestCase):

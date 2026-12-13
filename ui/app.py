@@ -600,6 +600,45 @@ class AutoApp(ctk.CTk):
 
         return row, btn_l, btn_r
 
+    def _make_option_menu_row(
+        self,
+        parent,
+        label_text: str,
+        values: List[str],
+        default_value: str,
+        command,
+        pad_right: int = 0,
+    ):
+        """Tạo hàng tùy chọn 1 nhãn + 1 dropdown gọn gàng, tránh lặp boilerplate UI."""
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        ctk.CTkLabel(
+            row,
+            text=label_text,
+            width=64,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            text_color=TEXT_SUBTLE,
+            anchor="w",
+        ).pack(side="left")
+        opt = ctk.CTkOptionMenu(
+            row,
+            values=values,
+            height=28,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            fg_color=BTN_GHOST_BG,
+            button_color=BTN_GHOST_BORDER,
+            button_hover_color=BTN_GHOST_HOVER,
+            dropdown_fg_color=BG_SURFACE,
+            dropdown_hover_color=BTN_GHOST_HOVER,
+            dropdown_text_color=TEXT_PRIMARY,
+            text_color=TEXT_PRIMARY,
+            corner_radius=7,
+            dynamic_resizing=False,
+            command=command,
+        )
+        opt.set(default_value)
+        opt.pack(side="left", fill="x", expand=True, padx=(0, pad_right))
+        return row, opt
+
     def _build_control_card(self) -> None:
         """Gộp chọn chế độ và các tùy chọn phụ vào 1 card duy nhất gọn gàng."""
         self.card_control = ctk.CTkFrame(
@@ -890,90 +929,28 @@ class AutoApp(ctk.CTk):
         )
 
         # Tùy chọn riêng cho Auto Xếp Gạch 8×8 (Block Puzzle Event)
-        self.row_block_target = ctk.CTkFrame(self.options_container, fg_color="transparent")
-        ctk.CTkLabel(
-            self.row_block_target,
-            text="Mục tiêu",
-            width=64,
-            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            text_color=TEXT_SUBTLE,
-            anchor="w",
-        ).pack(side="left")
-        self.opt_block_target = ctk.CTkOptionMenu(
-            self.row_block_target,
-            values=list(self._block_target_map.keys()),
-            height=28,
-            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            fg_color=BTN_GHOST_BG,
-            button_color=BTN_GHOST_BORDER,
-            button_hover_color=BTN_GHOST_HOVER,
-            dropdown_fg_color=BG_SURFACE,
-            dropdown_hover_color=BTN_GHOST_HOVER,
-            dropdown_text_color=TEXT_PRIMARY,
-            text_color=TEXT_PRIMARY,
-            corner_radius=7,
-            dynamic_resizing=False,
-            command=self._on_block_target_changed,
+        self.row_block_target, self.opt_block_target = self._make_option_menu_row(
+            self.options_container,
+            "Mục tiêu",
+            list(self._block_target_map.keys()),
+            "8,000 điểm (Khuyên dùng)",
+            self._on_block_target_changed,
         )
-        self.opt_block_target.set("8,000 điểm (Khuyên dùng)")
-        self.opt_block_target.pack(side="left", fill="x", expand=True)
-
-        self.row_block_pace = ctk.CTkFrame(self.options_container, fg_color="transparent")
-        ctk.CTkLabel(
-            self.row_block_pace,
-            text="Nhịp kéo",
-            width=64,
-            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            text_color=TEXT_SUBTLE,
-            anchor="w",
-        ).pack(side="left")
-        self.opt_block_pace = ctk.CTkOptionMenu(
-            self.row_block_pace,
-            values=list(self._block_pace_map.keys()),
-            height=28,
-            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            fg_color=BTN_GHOST_BG,
-            button_color=BTN_GHOST_BORDER,
-            button_hover_color=BTN_GHOST_HOVER,
-            dropdown_fg_color=BG_SURFACE,
-            dropdown_hover_color=BTN_GHOST_HOVER,
-            dropdown_text_color=TEXT_PRIMARY,
-            text_color=TEXT_PRIMARY,
-            corner_radius=7,
-            dynamic_resizing=False,
-            command=self._on_block_pace_changed,
+        self.row_block_pace, self.opt_block_pace = self._make_option_menu_row(
+            self.options_container,
+            "Nhịp kéo",
+            list(self._block_pace_map.keys()),
+            "Giống người nhanh (Aim 8k)",
+            self._on_block_pace_changed,
         )
-        self.opt_block_pace.set("Giống người nhanh (Aim 8k)")
-        self.opt_block_pace.pack(side="left", fill="x", expand=True)
-
-        self.row_block_lift = ctk.CTkFrame(self.options_container, fg_color="transparent")
-        ctk.CTkLabel(
-            self.row_block_lift,
-            text="Nâng tay",
-            width=64,
-            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            text_color=TEXT_SUBTLE,
-            anchor="w",
-        ).pack(side="left")
-        self.opt_block_lift = ctk.CTkOptionMenu(
-            self.row_block_lift,
-            values=list(self._block_lift_map.keys()),
-            height=28,
-            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-            fg_color=BTN_GHOST_BG,
-            button_color=BTN_GHOST_BORDER,
-            button_hover_color=BTN_GHOST_HOVER,
-            dropdown_fg_color=BG_SURFACE,
-            dropdown_hover_color=BTN_GHOST_HOVER,
-            dropdown_text_color=TEXT_PRIMARY,
-            text_color=TEXT_PRIMARY,
-            corner_radius=7,
-            dynamic_resizing=False,
-            command=self._on_block_lift_changed,
+        self.row_block_lift, self.opt_block_lift = self._make_option_menu_row(
+            self.options_container,
+            "Nâng tay",
+            list(self._block_lift_map.keys()),
+            "Tự dò (0.0 ô)",
+            self._on_block_lift_changed,
+            pad_right=6,
         )
-        self.opt_block_lift.set("Tự dò (0.0 ô)")
-        self.opt_block_lift.pack(side="left", fill="x", expand=True, padx=(0, 6))
-
         self.btn_block_sim = ctk.CTkButton(
             self.row_block_lift,
             text="Mô phỏng",

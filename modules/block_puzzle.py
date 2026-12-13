@@ -200,10 +200,11 @@ def detect_board_and_tray(frame: np.ndarray) -> BoardGeometry:
 
     # 1. Tự động dò thanh điểm màu xanh tím ở vùng trên bảng (thích nghi đa tỉ lệ màn hình)
     try:
-        sb_y1 = int(h * 0.16)
-        sb_y2 = int(h * 0.35)
-        sb_x1 = int(w * 0.14)
-        sb_x2 = int(w * 0.86)
+        sb_rel = getattr(config, "BLOCK_SCORE_SEARCH_ROI_REL", (0.14, 0.16, 0.86, 0.35))
+        sb_w_min, sb_w_max = getattr(config, "BLOCK_SCORE_BANNER_W_RATIO_RANGE", (0.34, 0.64))
+        sb_h_min, sb_h_max = getattr(config, "BLOCK_SCORE_BANNER_H_RATIO_RANGE", (0.030, 0.100))
+        sb_ar_min, sb_ar_max = getattr(config, "BLOCK_SCORE_BANNER_ASPECT_RANGE", (2.8, 7.5))
+        sb_x1, sb_y1, sb_x2, sb_y2 = _rel_to_rect(sb_rel, w, h)
         sb_roi = frame[sb_y1:sb_y2, sb_x1:sb_x2]
         if sb_roi is not None and sb_roi.size > 0:
             hsv_sb = cv2.cvtColor(sb_roi, cv2.COLOR_BGR2HSV)
@@ -217,10 +218,10 @@ def detect_board_and_tray(frame: np.ndarray) -> BoardGeometry:
             best_sb_area = 0
             for cnt in sb_cnts:
                 rx, ry, rw, rh = cv2.boundingRect(cnt)
-                if rw < int(w * 0.34) or rw > int(w * 0.64) or rh < int(h * 0.030) or rh > int(h * 0.100):
+                if rw < int(w * sb_w_min) or rw > int(w * sb_w_max) or rh < int(h * sb_h_min) or rh > int(h * sb_h_max):
                     continue
                 ar = rw / float(max(1, rh))
-                if not (2.8 <= ar <= 7.5):
+                if not (sb_ar_min <= ar <= sb_ar_max):
                     continue
                 area = rw * rh
                 if area > best_sb_area:
@@ -232,18 +233,17 @@ def detect_board_and_tray(frame: np.ndarray) -> BoardGeometry:
         logger.warning("Lỗi OpenCV khi dò thanh điểm Xếp Gạch: %s", exc)
 
     try:
-        search_y1 = int(h * 0.28)
-        search_y2 = int(h * 0.84)
+        sy_min_rel, sy_max_rel = getattr(config, "BLOCK_BOARD_SEARCH_Y_REL", (0.28, 0.84))
+        search_y1 = int(h * sy_min_rel)
+        search_y2 = int(h * sy_max_rel)
         roi = frame[search_y1:search_y2, 0:w]
         if roi is not None and roi.size > 0:
             hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
             wood_h_max = int(getattr(config, "BLOCK_BOARD_WOOD_H_MAX", 32))
             wood_v_max = int(getattr(config, "BLOCK_BOARD_WOOD_V_MAX", 128))
-            # Khung gỗ bảng có sắc nâu ấm & độ sáng thấp, hoặc ô gạch nằm trọn trong viền gỗ đó
             wood_mask = ((hsv[:, :, 0] <= wood_h_max) & (hsv[:, :, 2] <= wood_v_max) & (hsv[:, :, 2] >= 18)).astype(
                 np.uint8
             ) * 255
-            # Đóng khoảng trống của các ô gạch bên trong khung gỗ để lấy contour khung ngoài
             kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
             closed = cv2.morphologyEx(wood_mask, cv2.MORPH_CLOSE, kernel)
             contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -268,17 +268,19 @@ def detect_board_and_tray(frame: np.ndarray) -> BoardGeometry:
                     best_cand = (bx, search_y1 + by, bx + bw, search_y1 + by + bh)
 
             if best_cand is not None:
-                # Thu hẹp nhẹ viền gỗ ngoài (2.5% mỗi cạnh) nếu contour ôm sát khung ngoài
                 bx1, by1, bx2, by2 = best_cand
                 bw = bx2 - bx1
                 bh = by2 - by1
-                # Nếu vùng phát hiện trùng khớp sát default_board (lệch < 8%), tin cậy và dùng trực tiếp
-                dx_ok = abs(bx1 - default_board[0]) <= int(w * 0.08) and abs(bx2 - default_board[2]) <= int(w * 0.08)
-                dy_ok = abs(by1 - default_board[1]) <= int(h * 0.07) and abs(by2 - default_board[3]) <= int(h * 0.07)
+                max_dx = int(w * float(getattr(config, "BLOCK_BOARD_MAX_SHIFT_X_RATIO", 0.08)))
+                max_dy = int(h * float(getattr(config, "BLOCK_BOARD_MAX_SHIFT_Y_RATIO", 0.07)))
+                dx_ok = abs(bx1 - default_board[0]) <= max_dx and abs(bx2 - default_board[2]) <= max_dx
+                dy_ok = abs(by1 - default_board[1]) <= max_dy and abs(by2 - default_board[3]) <= max_dy
                 if dx_ok and dy_ok and bw > 80 and bh > 80:
                     board_rect = _clamp_rect(bx1, by1, bx2, by2, w, h)
-                    tray_top = min(h - 20, board_rect[3] + max(8, int(h * 0.032)))
-                    tray_bot = min(h - 4, tray_top + max(40, int(h * 0.160)))
+                    tray_gap = int(h * float(getattr(config, "BLOCK_TRAY_GAP_BELOW_BOARD_RATIO", 0.032)))
+                    tray_h = int(h * float(getattr(config, "BLOCK_TRAY_HEIGHT_RATIO", 0.160)))
+                    tray_top = min(h - 20, board_rect[3] + max(8, tray_gap))
+                    tray_bot = min(h - 4, tray_top + max(40, tray_h))
                     tray_rect = _clamp_rect(board_rect[0], tray_top, board_rect[2], tray_bot, w, h)
                     is_dynamic = True
     except cv2.error as exc:
@@ -326,7 +328,7 @@ def is_block_puzzle_screen(frame: np.ndarray, geom: BoardGeometry) -> bool:
             return False
         hsv_tray = cv2.cvtColor(tray_crop, cv2.COLOR_BGR2HSV)
         dark_ratio = float(np.mean(hsv_tray[:, :, 2] < 135))
-        return dark_ratio >= 0.35
+        return dark_ratio >= float(getattr(config, "BLOCK_TRAY_DARK_MIN_RATIO", 0.35))
     except cv2.error as exc:
         logger.warning("Lỗi OpenCV khi kiểm tra màn hình Xếp Gạch: %s", exc)
         return False
@@ -360,7 +362,6 @@ def read_board_state(frame: np.ndarray, geom: BoardGeometry) -> Tuple[List[List[
     has_heavy_flash = float(np.mean(flash_mask)) >= flash_max_ratio
 
     cell_medians = np.zeros((grid_n, grid_n), dtype=np.float32)
-    cell_sats = np.zeros((grid_n, grid_n), dtype=np.float32)
 
     bh, bw = board_crop.shape[:2]
     cw = bw / float(grid_n)
@@ -373,9 +374,7 @@ def read_board_state(frame: np.ndarray, geom: BoardGeometry) -> Tuple[List[List[
             cx1 = max(0, int(round((c + margin) * cw)))
             cx2 = min(bw, max(cx1 + 1, int(round((c + 1.0 - margin) * cw))))
             patch_v = v_chan[cy1:cy2, cx1:cx2]
-            patch_s = s_chan[cy1:cy2, cx1:cx2]
             cell_medians[r, c] = float(np.median(patch_v))
-            cell_sats[r, c] = float(np.median(patch_s))
 
     # Ước lượng độ sáng nền ô trống động (phân vị 15% của các ô tối nhất, chặn trên empty_v_max)
     dark_baseline = float(np.percentile(cell_medians, 15))
@@ -535,17 +534,19 @@ def read_score_banner(frame: np.ndarray, geom: BoardGeometry) -> Optional[int]:
         mask = ((hsv[:, :, 1] <= s_max) & (hsv[:, :, 2] >= v_min)).astype(np.uint8) * 255
         roi_h, roi_w = max(1, roi.shape[0]), max(1, roi.shape[1])
         min_h = max(8, int(round(roi_h * min_h_ratio)))
-        edge_pad = max(3, int(round(roi_w * 0.04)))
+        max_h = int(round(roi_h * float(getattr(config, "BLOCK_SCORE_DIGIT_MAX_H_RATIO", 0.90))))
+        edge_pad = max(3, int(round(roi_w * float(getattr(config, "BLOCK_SCORE_EDGE_PAD_RATIO", 0.04)))))
+        h_tol = float(getattr(config, "BLOCK_SCORE_DIGIT_ALIGN_H_TOL", 0.30))
+        y_tol = float(getattr(config, "BLOCK_SCORE_DIGIT_ALIGN_Y_TOL", 0.32))
+        gap_ratio = float(getattr(config, "BLOCK_SCORE_DIGIT_MAX_GAP_RATIO", 1.15))
+        split_w_ratio = float(getattr(config, "BLOCK_SCORE_DIGIT_SPLIT_WIDTH_RATIO", 0.62))
 
         n_comp, _, stats, _ = cv2.connectedComponentsWithStats(mask)
         raw_boxes: List[Tuple[int, int, int, int]] = []
         for i in range(1, n_comp):
             cx, cy, cw, ch, area = stats[i]
-            if ch < min_h or cw < 4 or area < 28:
+            if ch < min_h or ch > max_h or cw < 4 or area < 28:
                 continue
-            if ch > int(roi_h * 0.90):
-                continue
-            # Bỏ viền phản sáng sát mép trái/phải của thanh điểm
             if cx <= edge_pad or (cx + cw) >= (roi_w - edge_pad):
                 continue
             raw_boxes.append((int(cx), int(cy), int(cw), int(ch)))
@@ -553,21 +554,19 @@ def read_score_banner(frame: np.ndarray, geom: BoardGeometry) -> Optional[int]:
         if not raw_boxes:
             return None
 
-        # Lọc theo nhóm chữ số có chiều cao & tâm dọc (cy) nhất quán, rồi tách cụm gần tâm nhất
         raw_boxes.sort(key=lambda b: b[0])
         med_h = float(np.median([b[3] for b in raw_boxes]))
         med_yc = float(np.median([b[1] + b[3] * 0.5 for b in raw_boxes]))
         aligned = [
             b for b in raw_boxes
-            if abs(b[3] - med_h) <= max(4.0, med_h * 0.30)
-            and abs((b[1] + b[3] * 0.5) - med_yc) <= max(4.0, med_h * 0.32)
+            if abs(b[3] - med_h) <= max(4.0, med_h * h_tol)
+            and abs((b[1] + b[3] * 0.5) - med_yc) <= max(4.0, med_h * y_tol)
         ]
         if not aligned:
             return None
 
-        # Gom các chữ số liền kề nhau thành cụm (khoảng cách <= 1.2 * med_h) và chọn cụm lớn nhất ở giữa
         clusters: List[List[Tuple[int, int, int, int]]] = [[aligned[0]]]
-        max_gap = max(8.0, med_h * 1.15)
+        max_gap = max(8.0, med_h * gap_ratio)
         for box in aligned[1:]:
             prev = clusters[-1][-1]
             if (box[0] - (prev[0] + prev[2])) <= max_gap:
@@ -583,7 +582,7 @@ def read_score_banner(frame: np.ndarray, geom: BoardGeometry) -> Optional[int]:
         for cx, cy, cw, ch in best_cluster:
             aspect = cw / float(max(1, ch))
             if aspect >= merge_aspect:
-                n_split = max(2, min(4, int(round(aspect / 0.62))))
+                n_split = max(2, min(4, int(round(aspect / split_w_ratio))))
                 step_w = cw / float(n_split)
                 for k in range(n_split):
                     sub_x = int(round(cx + k * step_w))
@@ -878,6 +877,9 @@ def choose_best_move(
     best_move: BlockMove = candidates[0][1]
     best_total: float = -1e9
 
+    followup_w = float(getattr(config, "BLOCK_LOOKAHEAD_FOLLOWUP_WEIGHT", 0.55))
+    deadend_pen = float(getattr(config, "BLOCK_LOOKAHEAD_DEADEND_PENALTY", -80.0))
+
     for base_sc, mv, mid_bits in candidates[:top_k]:
         next_combo = (combo_streak + 1) if mv.lines_cleared > 0 else 0
         best_followup = -200.0
@@ -897,7 +899,7 @@ def choose_best_move(
                     if sc2 > best_followup:
                         best_followup = sc2
 
-        total_sc = base_sc + (0.55 * best_followup if found_followup else -80.0)
+        total_sc = base_sc + (followup_w * best_followup if found_followup else deadend_pen)
         if total_sc > best_total:
             best_total = total_sc
             best_move = BlockMove(
@@ -1015,9 +1017,12 @@ def _update_confirmed_score(state: BlockRunState, raw_score: Optional[int]) -> i
     if raw_score is None or raw_score < 0:
         return state.last_confirmed_score
 
+    init_max = int(getattr(config, "BLOCK_SCORE_INIT_MAX_DIRECT", 25000))
+    max_jump = int(getattr(config, "BLOCK_SCORE_MAX_SINGLE_JUMP", 4500))
+    confirm_tol = int(getattr(config, "BLOCK_SCORE_CONFIRM_DIFF_TOL", 600))
+
     if state.last_confirmed_score == 0:
-        # Chấp nhận điểm khởi đầu (thường <= 5000 nếu bật giữa chừng) sau 2 frame nhất quán hoặc < 30000
-        if state.pending_score_reading == raw_score or raw_score <= 25000:
+        if state.pending_score_reading == raw_score or raw_score <= init_max:
             state.last_confirmed_score = raw_score
             state.pending_score_reading = None
         else:
@@ -1025,12 +1030,11 @@ def _update_confirmed_score(state: BlockRunState, raw_score: Optional[int]) -> i
         return state.last_confirmed_score
 
     delta = raw_score - state.last_confirmed_score
-    if 0 <= delta <= 4500:
+    if 0 <= delta <= max_jump:
         state.last_confirmed_score = raw_score
         state.pending_score_reading = None
-    elif delta > 4500:
-        # Yêu cầu đọc lặp lại giống nhau 2 lần liên tiếp nếu nhảy vọt bất thường
-        if state.pending_score_reading is not None and abs(raw_score - state.pending_score_reading) <= 600:
+    elif delta > max_jump:
+        if state.pending_score_reading is not None and abs(raw_score - state.pending_score_reading) <= confirm_tol:
             state.last_confirmed_score = raw_score
             state.pending_score_reading = None
         else:
@@ -1071,6 +1075,9 @@ def run_block_puzzle_loop(
 
     poll_sec = float(getattr(config, "BLOCK_POLL_INTERVAL_SEC", 0.06))
     anim_wait = float(getattr(config, "BLOCK_ANIM_SETTLE_WAIT_SEC", 0.12))
+    drag_retry_wait = float(getattr(config, "BLOCK_DRAG_RETRY_WAIT_SEC", 0.25))
+    combo_pause_min, combo_pause_max = getattr(config, "BLOCK_COMBO_EXTRA_PAUSE_RANGE", (0.08, 0.16))
+    lift_probe_thresh = int(getattr(config, "BLOCK_LIFT_PROBE_MISS_THRESHOLD", 2))
     unknown_wait = float(getattr(config, "BLOCK_UNKNOWN_SCREEN_SLEEP_SEC", 0.45))
     max_misses = int(getattr(config, "BLOCK_MAX_CONSECUTIVE_MISSES", 5))
     no_move_limit = int(getattr(config, "BLOCK_NO_MOVE_RETRY_LIMIT", 4))
@@ -1187,7 +1194,7 @@ def run_block_puzzle_loop(
                 uipi_warned_ref=uipi_warned,
             )
             if not ok:
-                if _sleep_check(0.25, stop_event):
+                if _sleep_check(drag_retry_wait, stop_event):
                     break
                 continue
 
@@ -1227,22 +1234,21 @@ def run_block_puzzle_loop(
                     )
             else:
                 state.consecutive_misses += 1
-                if state.auto_adjust_lift and state.consecutive_misses >= 2 and lift_candidates:
+                if state.consecutive_misses >= max_misses:
+                    cached_geom = None
+                    state.consecutive_misses = 0
+                    log_cb("[Xếp Gạch] Quét lại tọa độ khung bảng 8×8...")
+                elif state.auto_adjust_lift and (state.consecutive_misses % lift_probe_thresh == 0) and lift_candidates:
                     state.lift_probe_index = (state.lift_probe_index + 1) % len(lift_candidates)
                     state.lift_offset_cells = float(lift_candidates[state.lift_probe_index])
                     log_cb(
                         f"[Xếp Gạch] Mảnh chưa khớp ô -> Tự dò bù nâng tay Lift = {state.lift_offset_cells:.2f} ô"
                     )
-                    state.consecutive_misses = 0
-                elif state.consecutive_misses >= max_misses:
-                    cached_geom = None
-                    state.consecutive_misses = 0
-                    log_cb("[Xếp Gạch] Quét lại tọa độ khung bảng 8×8...")
 
             # Nghỉ quan sát tự nhiên giống người thật (thêm nhịp nghỉ nhẹ sau khi ăn combo lớn)
             pause_sec = random.uniform(float(pause_range[0]), float(pause_range[1]))
             if move.lines_cleared >= 2:
-                pause_sec += random.uniform(0.08, 0.16)
+                pause_sec += random.uniform(float(combo_pause_min), float(combo_pause_max))
             if _sleep_check(pause_sec, stop_event):
                 break
 
