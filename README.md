@@ -11,7 +11,7 @@ Tool hỗ trợ tự động cho **Clash of Critters** trên giả lập Android
 
 Với chế độ mặc định **Hiển thị (MSS + Win32 Ngầm)**, bạn **không cần bật ADB** và **không bị chiếm chuột**:
 
-1. Mở giả lập và vào sẵn màn hình game tương ứng (Chat Liên Minh, Hồ Câu Cá, Phiêu Lưu hoặc Săn Bắn Zobo).
+1. Mở giả lập và vào sẵn màn hình game tương ứng (Chat Liên Minh, Hồ Câu Cá, Phiêu Lưu, Săn Bắn Zobo hoặc Event Xếp Gạch 8×8).
 2. Mở `COC_AutoMaster.exe` → chọn đúng cửa sổ ở mục **Giả lập**.
 3. Chọn chế độ → bấm **Test click** (nếu muốn kiểm tra nhanh) → bấm **Bắt Đầu (`F8`)**.
 
@@ -23,7 +23,7 @@ Với chế độ mặc định **Hiển thị (MSS + Win32 Ngầm)**, bạn **k
 
 | Chế độ | Đọc ảnh & Bấm | Cần bật ADB? | Chiếm chuột? | Che / Thu nhỏ giả lập | Khuyên dùng |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **Hiển thị (MSS + Win32 Ngầm)** | Đọc MSS (~15 ms) + Click Win32 (~1–5 ms) | **Không** | **Không** | Không che / không minimize | **Mặc định cho cả 4 chế độ** (nhẹ RAM/CPU khi treo lâu) |
+| **Hiển thị (MSS + Win32 Ngầm)** | Đọc MSS (~15 ms) + Click Win32 (~1–5 ms) | **Không** | **Không** | Không che / không minimize | **Mặc định cho cả 5 chế độ** (nhẹ RAM/CPU khi treo lâu) |
 | **Chạy ngầm (ADB)** | Chụp & chạm qua ADB (~0.3–0.4s/nhịp) | **Có** | **Không** | **Thu nhỏ hoặc che kín vẫn chạy** | Khi muốn ẩn hẳn giả lập (**Rally**, **Phiêu Lưu**, **Zobo `1×`**) |
 
 ### Khi dùng Hiển thị (MSS + Win32 Ngầm)
@@ -52,6 +52,8 @@ Chỉ cần bật ADB nếu bạn muốn thu nhỏ/che kín giả lập:
 - Mở sẵn hồ câu cá. Tự thả cần, chờ cá cắn, kéo rãnh vàng và đóng thẻ nhận thưởng.
 - **Ngầm siêu tốc (Win32 — mặc định):** Không chiếm chuột, không cần ADB, phản xạ nhanh, bắt tốt cả các nhịp ô vàng hẹp (`nhịp 4–6`).
 - **Chiếm chuột (`0.02s`) / Click ảo (`ADB`):** Chế độ dự phòng đổi trực tiếp trên giao diện nếu giả lập của bạn không nhận click Win32 khi mất focus.
+- **Rải mồi tự động (tùy chọn):** Chọn `Bật · Giữ Luck 5 / 6 / 7 / 8` ở dòng **Rải mồi**. Tool đọc chỉ số Luck (Cỏ 4 lá) và số Túi mồi, tự mở popup **Rải Mồi** để giữ Luck không thấp hơn mốc đã chọn. Mặc định là `Tắt (Không rải mồi)`.
+  - Có các lớp bảo vệ chống phí mồi (đọc lại Luck và số mồi trước khi rải, thử lại mở popup giữa các gói mồi mới). Nên theo dõi Nhật ký ở lần dùng đầu.
 
 ### Auto Phiêu Lưu
 - Vào sẵn **Sảnh Phiêu Lưu** (chọn trước hệ số `1x`, `10x`...) hoặc bật ngay trong Mê Cung; hỗ trợ cả tiếng Việt lẫn tiếng Anh. *(Đi cùng 1–3 đồng đội online sẽ tăng thêm `+5% / +8% / +10%` tỉ lệ thắng).*
@@ -61,6 +63,18 @@ Chỉ cần bật ADB nếu bạn muốn thu nhỏ/che kín giả lập:
   - **`Bảo vệ Grade S`:** Chưa có `S` thì đánh, có `S` mới rút.
   - **`Luôn Đánh`:** Gặp Zobo đánh luôn, bỏ qua kiểm tra Balo.
 - **Nâng đuốc:** Chọn đúng cấp Đuốc theo mốc Xu Bạc cá nhân (`Lv.1` `+0`, `Lv.2` `900k`, `Lv.3` `1.9M`, `Lv.4` `5M`, `Lv.5` `14M`). *(Icon cánh tay góc dưới màn hình là số đồng đội online, không phải cấp Đuốc).*
+
+### Auto Xếp Gạch 8×8 (Event 30 giây)
+- Dành cho Event xếp gạch bảng **8×8** với khay 3 mảnh, mỗi ván **30 giây**. Mở sẵn màn chơi rồi bấm `F8` (có thể bấm ngay khi còn banner intro, tool tự chờ).
+- Tool đọc bảng, khay và điểm bằng nhận diện ảnh, chọn nước đi bằng AI (xóa nhiều dòng, nối **Liên đòn**, giữ bảng thoáng), rồi kéo mảnh thả theo đường cong giống người. Tự dừng quanh mốc điểm đã chọn.
+- **Tùy chọn:**
+  - **Mục tiêu:** `5,000` / `6,500` / `8,000` *(mặc định)* / `10,000` / `Không giới hạn`.
+  - **Nhịp kéo:** `Thoải mái`, `Giống người nhanh` *(mặc định)*, `Nhanh (Test)`.
+  - **Nâng tay:** mặc định `+0.25 ô`. Game nâng mảnh lên cao hơn ngón tay một chút, nếu mảnh rơi lệch ô thì đổi mức này. Tool cũng tự dò mức khác khi bị trượt.
+  - **Mô phỏng:** mở bộ mô phỏng offline giống video để xem thử cách chạy, không cần có Event.
+- **Chống kẹt:** chỉ tính là đặt thành công khi bảng 8×8 thực sự đổi. Nước bị trượt 2 lần sẽ được bỏ qua để thử mảnh hoặc vị trí khác. Nếu kéo ngầm Win32 trượt liên tiếp, tool tự chuyển sang kéo bằng **ADB** (vẫn đọc ảnh bằng MSS).
+- **Setup khuyến nghị:** BlueStacks khung dọc 9:16 (`900×1600`), đặt ở **màn chính (DPI 100%)**, không thu nhỏ hay che khung game, nên bật ADB làm đường dự phòng.
+- **Lưu ý:** tính năng được hiệu chỉnh từ video chơi thật trên **BlueStacks 5**, các giả lập khác chưa được kiểm chứng riêng. Điểm cuối cùng phụ thuộc tốc độ máy và độ ổn định của thao tác kéo, bản này chưa có số liệu chạy trọn ván Event thật.
 
 ### Auto Zobo Shooter
 - **Farm Buff `1×`:** Tự về phòng `1×`, nhắm và giữ bắn cụm quái đông nhất (tự dừng khi sân trống, né 4 bệ người chơi, tự đóng popup nếu lỡ bật). Hỗ trợ bật/tắt `Cuồng Nộ` (hết `x0` tự nghỉ `45s`).
