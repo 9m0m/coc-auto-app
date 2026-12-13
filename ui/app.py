@@ -254,10 +254,10 @@ class AutoApp(ctk.CTk):
             "Nhanh (Test / 10k+)": "turbo_test",
         }
         self._block_lift_map: Dict[str, float] = {
-            "Tự dò (0.0 ô)": 0.0,
-            "+0.75 ô (Nâng nhẹ)": 0.75,
-            "+1.25 ô (Nâng vừa)": 1.25,
-            "+1.75 ô (Nâng cao)": 1.75,
+            "+0.50 ô (Chuẩn BlueStacks · Khuyên dùng)": 0.50,
+            "0.00 ô (Khớp tâm trực tiếp)": 0.0,
+            "+0.85 ô (Nâng vừa)": 0.85,
+            "+1.25 ô (Nâng cao)": 1.25,
         }
         self.selected_hotkey: str = getattr(config, "DEFAULT_HOTKEY", "F8")
         self._hotkey_handle = None
@@ -947,7 +947,7 @@ class AutoApp(ctk.CTk):
             self.options_container,
             "Nâng tay",
             list(self._block_lift_map.keys()),
-            "Tự dò (0.0 ô)",
+            "+0.50 ô (Chuẩn BlueStacks · Khuyên dùng)",
             self._on_block_lift_changed,
             pad_right=6,
         )

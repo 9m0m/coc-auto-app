@@ -321,12 +321,16 @@ def is_block_puzzle_screen(frame: np.ndarray, geom: BoardGeometry) -> bool:
         if blue_ratio < min_blue:
             return False
 
-        # Kiểm tra khay dưới có nền tối đặc trưng của hộp gỗ nâu
+        # Kiểm tra khay dưới có nền tối đặc trưng nhưng không bị làm tối mờ bởi banner intro/kết thúc
         tx1, ty1, tx2, ty2 = geom.tray_rect
         tray_crop = frame[ty1:ty2, tx1:tx2]
         if tray_crop is None or tray_crop.size == 0:
             return False
         hsv_tray = cv2.cvtColor(tray_crop, cv2.COLOR_BGR2HSV)
+        mean_tray_v = float(np.mean(hsv_tray[:, :, 2]))
+        min_dim_v = float(getattr(config, "BLOCK_TRAY_DIM_MIN_MEAN_V", 52.0))
+        if mean_tray_v < min_dim_v:
+            return False
         dark_ratio = float(np.mean(hsv_tray[:, :, 2] < 135))
         return dark_ratio >= float(getattr(config, "BLOCK_TRAY_DARK_MIN_RATIO", 0.35))
     except cv2.error as exc:
@@ -406,19 +410,37 @@ def _normalize_piece_cells(raw_cells: List[Tuple[int, int]]) -> Tuple[Tuple[Tupl
     return norm, rows, cols
 
 
+def _is_four_connected(cells: Sequence[Tuple[int, int]]) -> bool:
+    """Kiểm tra mảnh gạch có liên thông 4 hướng thành 1 khối duy nhất (loại vòng spawn rỗng/nhiễu rời)."""
+    if len(cells) <= 1:
+        return len(cells) == 1
+    cell_set = set(cells)
+    stack = [cells[0]]
+    visited = {cells[0]}
+    while stack:
+        r, c = stack.pop()
+        for nr, nc in ((r - 1, c), (r + 1, c), (r, c - 1), (r, c + 1)):
+            nxt = (nr, nc)
+            if nxt in cell_set and nxt not in visited:
+                visited.add(nxt)
+                stack.append(nxt)
+    return len(visited) == len(cell_set)
+
+
 def read_tray_pieces(frame: np.ndarray, geom: BoardGeometry) -> List[Optional[TrayPiece]]:
     """
     Đọc hình dạng 3 mảnh gạch ở khay dưới (hỗ trợ mọi hình 1×1..5×5 không cần template cố định).
     Trả về danh sách đúng 3 phần tử [slot0, slot1, slot2] (None nếu ô khay trống).
     """
     slot_count = int(getattr(config, "BLOCK_TRAY_SLOT_COUNT", 3))
-    pad_x = float(getattr(config, "BLOCK_TRAY_SLOT_PAD_X", 0.04))
+    pad_x = float(getattr(config, "BLOCK_TRAY_SLOT_PAD_X", 0.03))
     pad_y = float(getattr(config, "BLOCK_TRAY_SLOT_PAD_Y", 0.08))
-    mini_ratio = float(getattr(config, "BLOCK_TRAY_MINI_CELL_RATIO", 0.40))
-    bright_v_min = int(getattr(config, "BLOCK_TRAY_BRIGHT_V_MIN", 118))
-    bright_diff_min = float(getattr(config, "BLOCK_TRAY_BRIGHT_DIFF_MIN", 26.0))
-    min_area_ratio = float(getattr(config, "BLOCK_TRAY_MIN_PIXEL_AREA_RATIO", 0.008))
-    fill_thresh = float(getattr(config, "BLOCK_TRAY_CELL_FILL_THRESHOLD", 0.28))
+    mini_ratio = float(getattr(config, "BLOCK_TRAY_MINI_CELL_RATIO", 0.44))
+    bright_v_min = int(getattr(config, "BLOCK_TRAY_BRIGHT_V_MIN", 135))
+    bright_diff_min = float(getattr(config, "BLOCK_TRAY_BRIGHT_DIFF_MIN", 36.0))
+    ring_open_ratio = float(getattr(config, "BLOCK_TRAY_RING_OPEN_RATIO", 0.28))
+    min_area_ratio = float(getattr(config, "BLOCK_TRAY_MIN_PIXEL_AREA_RATIO", 0.014))
+    fill_thresh = float(getattr(config, "BLOCK_TRAY_CELL_FILL_THRESHOLD", 0.36))
     max_dim = int(getattr(config, "BLOCK_TRAY_MAX_PIECE_DIM", 5))
 
     tx1, ty1, tx2, ty2 = geom.tray_rect
@@ -426,6 +448,10 @@ def read_tray_pieces(frame: np.ndarray, geom: BoardGeometry) -> List[Optional[Tr
     tray_h = max(1, ty2 - ty1)
     slot_w = tray_w / float(slot_count)
     mini_sz = max(4.0, geom.cell_w * mini_ratio)
+    open_k_sz = max(3, int(round(mini_sz * ring_open_ratio)))
+    if open_k_sz % 2 == 0:
+        open_k_sz += 1
+    k_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (open_k_sz, open_k_sz))
 
     results: List[Optional[TrayPiece]] = []
     img_h, img_w = frame.shape[:2]
@@ -449,8 +475,7 @@ def read_tray_pieces(frame: np.ndarray, geom: BoardGeometry) -> List[Optional[Tr
         thresh_v = max(float(bright_v_min), bg_v + bright_diff_min)
         fg_mask = (v_chan >= thresh_v).astype(np.uint8) * 255
 
-        # Khử nhiễu điểm lẻ nhưng giữ nguyên ranh giới mini-block
-        k_open = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+        # Morphological Opening với kernel ~28% mini-block để triệt tiêu hoàn toàn vòng tròn vàng & sao đang spawn
         fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_OPEN, k_open)
 
         nz_count = int(np.count_nonzero(fg_mask))
@@ -487,7 +512,7 @@ def read_tray_pieces(frame: np.ndarray, geom: BoardGeometry) -> List[Optional[Tr
                     raw_cells.append((r, c))
 
         norm_cells, norm_rows, norm_cols = _normalize_piece_cells(raw_cells)
-        if not norm_cells:
+        if not norm_cells or not _is_four_connected(norm_cells):
             results.append(None)
             continue
 

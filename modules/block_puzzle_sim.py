@@ -49,6 +49,8 @@ SIM_PIECE_CATALOG: Tuple[Tuple[Tuple[int, int], ...], ...] = (
     ((0, 0), (0, 1), (1, 0), (1, 1)),
     ((0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)),
     ((0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)),
+    ((0, 0), (0, 1), (0, 2), (0, 3), (1, 0), (1, 1), (1, 2), (1, 3)),
+    ((0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1), (3, 0), (3, 1)),
     ((0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (2, 0), (2, 1), (2, 2)),
     # Góc 3 ô (4 hướng)
     ((0, 0), (1, 0), (1, 1)),
@@ -204,7 +206,14 @@ class BlockPuzzleSimEngine:
         self.particles.clear()
         self.popups.clear()
         self.active_drag_overlay = None
-        for idx in range(self.slot_count):
+        # Bàn khởi đầu giống thật trong video: dấu cộng (+) chừa lỗ 2×2 ở giữa + mảnh 2×2 ở Slot 0
+        for r in range(self.grid_size):
+            for c in range(self.grid_size):
+                in_cross = (r in (3, 4) or c in (3, 4)) and not (r in (3, 4) and c in (3, 4))
+                if in_cross:
+                    self.board[r][c] = 4 if (r in (2, 3, 4, 5) and c in (2, 3, 4, 5)) else 2
+        self.tray[0] = SimPiece(cells=((0, 0), (0, 1), (1, 0), (1, 1)), color_idx=3, rows=2, cols=2)
+        for idx in range(1, self.slot_count):
             self.tray[idx] = self._spawn_piece()
 
     def _spawn_piece(self) -> SimPiece:
@@ -319,17 +328,18 @@ class BlockPuzzleSimEngine:
                 )
             self.board[r][c] = 0
 
-        pts_cell = int(getattr(config, "BLOCK_SIM_POINTS_PER_CELL", 10))
+        pts_cell = int(getattr(config, "BLOCK_SIM_POINTS_PER_CELL", 0))
         pts_line = int(getattr(config, "BLOCK_SIM_POINTS_PER_LINE", 100))
-        pts_combo = int(getattr(config, "BLOCK_SIM_COMBO_STEP_BONUS", 60))
+        pts_combo = int(getattr(config, "BLOCK_SIM_COMBO_STEP_BONUS", 120))
 
         gained = len(piece.cells) * pts_cell
         if lines > 0:
             self.combo_streak += 1
             self.max_combo = max(self.max_combo, self.combo_streak)
-            multi_bonus = pts_line * lines * (lines - 1) // 2
-            combo_bonus = pts_combo * min(self.combo_streak, 8) * lines
-            line_pts = lines * pts_line + multi_bonus + combo_bonus
+            # Khớp luật điểm thật từ video: 1 dòng=+100, 2 dòng=+300, 3 dòng=+600, 4 dòng=+680+ & nhân Liên đòn
+            base_line_pts = pts_line * (lines * (lines + 1) // 2)
+            combo_bonus = pts_combo * min(self.combo_streak - 1, 8) * lines
+            line_pts = base_line_pts + combo_bonus
             gained += line_pts
             self.lines_cleared_total += lines
 
@@ -395,7 +405,7 @@ class BlockPuzzleSimEngine:
         sx1, sy1, sx2, sy2 = self.score_rect
         # Viền cam + nền xanh tím đặc trưng của thanh điểm
         cv2.rectangle(canvas, (sx1 - 4, sy1 - 4), (sx2 + 4, sy2 + 4), (72, 138, 224), -1)
-        cv2.rectangle(canvas, (sx1, sy1), (sx2, sy2), (125, 68, 56), -1)
+        cv2.rectangle(canvas, (sx1, sy1), (sx2, sy2), (140, 82, 62), -1)
 
         text = str(max(0, int(score_val)))
         bh = sy2 - sy1
@@ -480,10 +490,10 @@ class BlockPuzzleSimEngine:
             canvas,
             (max(0, bx1 - frame_pad), max(0, by1 - frame_pad)),
             (min(self.width - 1, bx2 + frame_pad), min(self.height - 1, ty2 + frame_pad)),
-            (62, 86, 138),
+            (74, 98, 164),
             -1,
         )
-        cv2.rectangle(canvas, (bx1, by1), (bx2, by2), (42, 54, 78), -1)
+        cv2.rectangle(canvas, (bx1, by1), (bx2, by2), (38, 52, 86), -1)
 
         # Vẽ từng ô trong lưới 8×8
         for r in range(self.grid_size):
@@ -493,16 +503,16 @@ class BlockPuzzleSimEngine:
                 cx1 = bx1 + int(round(c * self.cell_w))
                 cx2 = bx1 + int(round((c + 1) * self.cell_w))
                 # Ô nền gỗ trống tối hơn viền nhẹ
-                cv2.rectangle(canvas, (cx1 + 1, cy1 + 1), (cx2 - 1, cy2 - 1), (36, 48, 70), -1)
+                cv2.rectangle(canvas, (cx1 + 1, cy1 + 1), (cx2 - 1, cy2 - 1), (34, 48, 82), -1)
                 val = self.board[r][c]
                 if val > 0:
                     bgr = SIM_BLOCK_PALETTE_BGR[(val - 1) % len(SIM_BLOCK_PALETTE_BGR)]
                     self._draw_rounded_block(canvas, cx1, cy1, cx2, cy2, bgr)
 
-        # 6. Khay 3 mảnh bên dưới (mini-block tỉ lệ ~0.40 ô bảng)
-        cv2.rectangle(canvas, (tx1, ty1), (tx2, ty2), (32, 42, 62), -1)
+        # 6. Khay 3 mảnh bên dưới (mini-block tỉ lệ ~0.44 ô bảng, cách bảng bằng thanh gỗ dấu chân)
+        cv2.rectangle(canvas, (tx1, ty1), (tx2, ty2), (38, 52, 84), -1)
         slot_w = (tx2 - tx1) / float(self.slot_count)
-        mini_ratio = float(getattr(config, "BLOCK_TRAY_MINI_CELL_RATIO", 0.40))
+        mini_ratio = float(getattr(config, "BLOCK_TRAY_MINI_CELL_RATIO", 0.44))
         mini_sz = max(6.0, self.cell_w * mini_ratio)
 
         for idx, piece in enumerate(self.tray):
