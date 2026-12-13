@@ -987,6 +987,16 @@ def _get_pace_params(profile_key: str) -> Dict[str, object]:
     }))
 
 
+def _vp_to_region(vp: Tuple[int, int, int, int]) -> Dict[str, int]:
+    """Chuyển tuple viewport (left, top, width, height) sang dict chuẩn cho safe_grab (MSS & ADB)."""
+    return {
+        "left": int(vp[0]),
+        "top": int(vp[1]),
+        "width": max(1, int(vp[2])),
+        "height": max(1, int(vp[3])),
+    }
+
+
 def _perform_drag_piece(
     capture_mode: str,
     adb: Optional[ADBManager],
@@ -1021,9 +1031,13 @@ def _perform_drag_piece(
             expected_vp=vp,
             arc_px=arc_px,
         )
-        if not ok and err == ERROR_ACCESS_DENIED and not uipi_warned_ref:
-            uipi_warned_ref.append(True)
-            log_cb("Windows chặn kéo ngầm (ERROR_ACCESS_DENIED). Mở tool bằng Run as Administrator cùng quyền giả lập.")
+        if not ok:
+            if err == ERROR_ACCESS_DENIED:
+                if not uipi_warned_ref:
+                    uipi_warned_ref.append(True)
+                    log_cb("Windows chặn kéo ngầm (ERROR_ACCESS_DENIED). Mở tool bằng Run as Administrator cùng quyền giả lập.")
+            else:
+                log_cb(f"[Xếp Gạch] Lỗi gửi kéo ngầm Win32 (mã lỗi: {err}, start=({sx},{sy}) -> end=({ex},{ey})).")
         return ok
 
     if adb is not None and adb.active_serial and adb.screen_size:
@@ -1118,23 +1132,33 @@ def run_block_puzzle_loop(
         f"Lift: {state.lift_offset_cells:.2f} ô"
     )
 
+    sct = create_capture_session(adb, capture_mode=capture_mode)
     eff_vp_getter = (
-        make_adb_viewport_getter(adb, get_viewport_func) if capture_mode == "adb" else get_viewport_func
+        make_adb_viewport_getter(sct, adb) if capture_mode == "adb" else get_viewport_func
     )
     uipi_warned: List[bool] = []
     cached_geom: Optional[BoardGeometry] = None
     last_unknown_log = 0.0
+    last_grab_warn = 0.0
 
-    with create_capture_session(capture_mode, adb) as cap_sess:
+    try:
         while not stop_event.is_set():
             vp = eff_vp_getter()
             if vp is None:
+                now = time.time()
+                if now - last_grab_warn >= 3.0:
+                    log_cb("[Xếp Gạch] Chưa lấy được khung hình giả lập (kiểm tra cửa sổ không bị thu nhỏ).")
+                    last_grab_warn = now
                 if _sleep_check(unknown_wait, stop_event):
                     break
                 continue
 
-            frame = safe_grab(cap_sess, vp)
+            frame = safe_grab(sct, _vp_to_region(vp))
             if frame is None or frame.size == 0:
+                now = time.time()
+                if now - last_grab_warn >= 3.0:
+                    log_cb(f"[Xếp Gạch] Không chụp được ảnh vùng VP {vp[2]}x{vp[3]} (thử Quét lại hoặc chuyển ADB).")
+                    last_grab_warn = now
                 if _sleep_check(poll_sec, stop_event):
                     break
                 continue
@@ -1228,7 +1252,7 @@ def run_block_puzzle_loop(
                 break
 
             # Kiểm tra mảnh đã thực sự rơi vào bảng chưa (tự bù Lift Offset nếu liên tục trượt)
-            verify_frame = safe_grab(cap_sess, vp)
+            verify_frame = safe_grab(sct, _vp_to_region(vp))
             placed_ok = True
             if verify_frame is not None and verify_frame.size > 0:
                 after_obs = observe_block_frame(verify_frame, cached_geom=cached_geom)
@@ -1251,7 +1275,7 @@ def run_block_puzzle_loop(
                 state.lines_cleared_est += move.lines_cleared
                 state.combo_streak = (state.combo_streak + 1) if move.lines_cleared > 0 else 0
 
-                if state.moves_placed % 5 == 0 or move.lines_cleared >= 2:
+                if state.moves_placed == 1 or state.moves_placed % 5 == 0 or move.lines_cleared >= 2:
                     clear_tag = f" · Xóa {move.lines_cleared} dòng!" if move.lines_cleared > 0 else ""
                     log_cb(
                         f"[Xếp Gạch] #{state.moves_placed} · Slot {move.slot_index + 1} -> "
@@ -1276,5 +1300,11 @@ def run_block_puzzle_loop(
                 pause_sec += random.uniform(float(combo_pause_min), float(combo_pause_max))
             if _sleep_check(pause_sec, stop_event):
                 break
+    finally:
+        if hasattr(sct, "close"):
+            try:
+                sct.close()
+            except Exception as exc:
+                logger.warning("Lỗi đóng capture session Xếp Gạch: %s", exc)
 
     return state

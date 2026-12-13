@@ -84,6 +84,63 @@ class TestBlockPuzzleCases(unittest.TestCase):
             self.assertEqual(s5.vision_mismatches, 0)
             self.assertLessEqual(s5.elapsed_sec, 30.0)
 
+    def test_run_block_puzzle_loop_mss_and_adb_wiring(self):
+        """Kiểm tra run_block_puzzle_loop gọi đúng chữ ký create_capture_session, safe_grab(dict) và drag."""
+        import threading
+        from unittest import mock
+        from modules.block_puzzle_sim import BlockPuzzleSimEngine
+
+        sim = BlockPuzzleSimEngine(seed=99, lift_offset_cells=0.50)
+        vp = (1413, 210, sim.width, sim.height)  # left > width (nửa phải màn hình / màn hình 2)
+        stop_ev = threading.Event()
+        logs = []
+        grab_regions = []
+        drag_calls = []
+
+        class _FakeSct:
+            closed = False
+
+            def grab(self, region):
+                self.assert_dict_region = isinstance(region, dict)
+                grab_regions.append(region)
+                return sim.render_frame(draw_debug_overlay=False)
+
+            def close(self):
+                self.closed = True
+
+        fake_sct = _FakeSct()
+
+        def _fake_swipe(hwnd, x1, y1, x2, y2, **kwargs):
+            drag_calls.append((hwnd, x1, y1, x2, y2))
+            sim.try_drop_by_pixels((x1 - vp[0], y1 - vp[1]), (x2 - vp[0], y2 - vp[1]))
+            stop_ev.set()
+            return True, 0
+
+        with mock.patch.object(block_puzzle, "create_capture_session", return_value=fake_sct) as m_cap, \
+             mock.patch.object(block_puzzle, "post_background_swipe", side_effect=_fake_swipe), \
+             mock.patch.object(block_puzzle, "_sleep_check", return_value=False):
+            st = block_puzzle.run_block_puzzle_loop(
+                adb=None,
+                get_viewport_func=lambda: vp,
+                stop_event=stop_ev,
+                log_cb=logs.append,
+                capture_mode="mss",
+                target_score=8000,
+                pace_profile="human_fast",
+                lift_offset_cells=0.50,
+                get_hwnd_func=lambda: 854252,
+            )
+
+        m_cap.assert_called_once_with(None, capture_mode="mss")
+        self.assertTrue(fake_sct.closed)
+        self.assertGreaterEqual(len(grab_regions), 1)
+        for reg in grab_regions:
+            self.assertIsInstance(reg, dict, "safe_grab bắt buộc nhận dict {'left','top','width','height'}")
+            self.assertEqual(reg, {"left": 1413, "top": 210, "width": sim.width, "height": sim.height})
+        self.assertEqual(len(drag_calls), 1)
+        self.assertEqual(st.moves_placed, 1)
+        self.assertTrue(any("#1 · Slot" in m for m in logs))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
