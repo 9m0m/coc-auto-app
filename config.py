@@ -168,6 +168,7 @@ FISHING_BAIT_DISMISS_REL_X: float = 0.300
 FISHING_BAIT_DISMISS_REL_Y: float = 0.550
 
 # Thời gian chờ & giới hạn an toàn chống phí mồi
+FISHING_BAIT_RETRY_READ_WAIT_SEC: float = 0.25
 FISHING_BAIT_POPUP_OPEN_WAIT_SEC: float = 0.45
 FISHING_BAIT_ANIM_WAIT_SEC: float = 2.60
 FISHING_BAIT_RETRY_COOLDOWN_SEC: float = 60.0
@@ -719,5 +720,127 @@ ZOBO_BUFF_AVAILABLE_MIN_SAT: float = 55.0
 ZOBO_BUFF_SCALES = [0.50, 0.62, 0.76, 0.92, 1.10, 1.30]
 ZOBO_SHAMAN_SCALES = [0.50, 0.62, 0.76, 0.90, 1.06]
 ZOBO_SHAMAN_SPRITE_SCALES = [0.48, 0.58, 0.70, 0.84]
+
+# ==============================================================================
+# 9. CẤU HÌNH AUTO XẾP GẠCH 8×8 (BLOCK PUZZLE EVENT - HUMAN-LIKE AIM 5K..8K)
+# ==============================================================================
+# Kích thước lưới chuẩn đo từ video event thực tế (8 cột × 8 hàng, khay 3 mảnh nạp lại 1-by-1)
+BLOCK_GRID_SIZE: int = 8
+BLOCK_TRAY_SLOT_COUNT: int = 3
+
+# Vùng tỉ lệ chuẩn (Fallback trên màn hình dọc 9:16; hệ thống ưu tiên tự dò khung gỗ động)
+BLOCK_BOARD_ROI_REL = (0.073, 0.324, 0.906, 0.785)
+BLOCK_TRAY_ROI_REL = (0.073, 0.825, 0.906, 0.985)
+BLOCK_SCORE_ROI_REL = (0.250, 0.232, 0.750, 0.300)
+BLOCK_TIMER_ROI_REL = (0.410, 0.018, 0.590, 0.075)
+
+# Tỉ lệ khung nhận diện động cho bảng gỗ nâu & thanh điểm xanh tím
+BLOCK_BOARD_WOOD_H_MAX: int = 32
+BLOCK_BOARD_WOOD_V_MAX: int = 128
+BLOCK_BOARD_MIN_WIDTH_RATIO: float = 0.68
+BLOCK_BOARD_MAX_WIDTH_RATIO: float = 0.96
+BLOCK_BOARD_MIN_ASPECT: float = 0.88
+BLOCK_BOARD_MAX_ASPECT: float = 1.12
+BLOCK_SCORE_BANNER_BLUE_LOWER = [95, 45, 55]
+BLOCK_SCORE_BANNER_BLUE_UPPER = [138, 255, 225]
+BLOCK_SCORE_BANNER_MIN_BLUE_RATIO: float = 0.14
+
+# Ngưỡng phân biệt ô đã đặt gạch vs ô nền nâu trống trên bảng 8×8
+BLOCK_CELL_INNER_MARGIN: float = 0.24
+BLOCK_CELL_EMPTY_V_MAX: int = 115
+BLOCK_CELL_OCCUPIED_V_MIN: int = 126
+BLOCK_CELL_OCCUPIED_DIFF_MIN: float = 28.0
+BLOCK_CELL_FLASH_V_MIN: int = 235
+BLOCK_CELL_FLASH_S_MAX: int = 24
+BLOCK_CELL_FLASH_MAX_RATIO: float = 0.72
+
+# Ngưỡng tách mảnh gạch mini trong khay 3 ô (mỗi ô mini ~0.38..0.42 lần ô bảng 8×8)
+BLOCK_TRAY_MINI_CELL_RATIO: float = 0.40
+BLOCK_TRAY_SLOT_PAD_X: float = 0.04
+BLOCK_TRAY_SLOT_PAD_Y: float = 0.08
+BLOCK_TRAY_BRIGHT_V_MIN: int = 118
+BLOCK_TRAY_BRIGHT_DIFF_MIN: float = 26.0
+BLOCK_TRAY_MIN_PIXEL_AREA_RATIO: float = 0.008
+BLOCK_TRAY_CELL_FILL_THRESHOLD: float = 0.28
+BLOCK_TRAY_MAX_PIECE_DIM: int = 5
+
+# Đọc chữ số điểm số trên thanh điểm xanh tím (tái sử dụng font chuẩn 24×16)
+BLOCK_SCORE_WHITE_S_MAX: int = 70
+BLOCK_SCORE_WHITE_V_MIN: int = 185
+BLOCK_SCORE_DIGIT_MIN_H_RATIO: float = 0.36
+BLOCK_SCORE_DIGIT_MATCH_THRESHOLD: float = 0.45
+
+# Mục tiêu điểm mặc định & độ lệch ngẫu nhiên giống người chơi thật
+BLOCK_DEFAULT_TARGET_SCORE: int = 8000
+BLOCK_TARGET_SCORE_JITTER_LOW: int = 180
+BLOCK_TARGET_SCORE_JITTER_HIGH: int = 360
+BLOCK_TARGET_SCORE_OPTIONS = (5000, 6500, 8000, 10000, 0)
+
+# Hồ sơ tốc độ thao tác giống người (drag_ms_range, pause_sec_range, jitter_px, bezier_arc_px, settle_ms)
+BLOCK_DEFAULT_PACE_PROFILE: str = "human_fast"
+BLOCK_PACE_PROFILES = {
+    "human_relaxed": {
+        "label": "Thoải mái (Aim 5k–6.5k)",
+        "drag_ms": (210, 310),
+        "pause_sec": (0.24, 0.42),
+        "jitter_px": 4,
+        "bezier_arc_px": 14,
+        "settle_ms": 60,
+    },
+    "human_fast": {
+        "label": "Giống người nhanh (Aim 8k · Khuyên dùng)",
+        "drag_ms": (145, 225),
+        "pause_sec": (0.12, 0.25),
+        "jitter_px": 3,
+        "bezier_arc_px": 11,
+        "settle_ms": 48,
+    },
+    "turbo_test": {
+        "label": "Nhanh (Test / 10k+)",
+        "drag_ms": (85, 130),
+        "pause_sec": (0.05, 0.11),
+        "jitter_px": 2,
+        "bezier_arc_px": 6,
+        "settle_ms": 30,
+    },
+}
+
+# Bù độ nâng ngón tay khi kéo mảnh từ khay lên bảng (tính theo số ô lưới 8×8)
+# 0.0 = chạm khớp tâm mảnh (desktop/sim), 1.0..1.5 = mảnh nổi cao hơn ngón tay trên mobile
+BLOCK_DEFAULT_LIFT_OFFSET_CELLS: float = 0.0
+BLOCK_LIFT_OFFSET_OPTIONS = (0.0, 0.75, 1.25, 1.75)
+BLOCK_AUTO_CALIBRATE_HOLD_SEC: float = 0.14
+BLOCK_AUTO_CALIBRATE_DIFF_THRESHOLD: float = 22.0
+
+# Trọng số Heuristic cho AI giải Xếp Gạch 8×8 (ưu tiên combo xóa nhiều hàng + giữ bàn thông thoáng)
+BLOCK_HEURISTIC_WEIGHT_LINE_CLEAR: float = 28.0
+BLOCK_HEURISTIC_WEIGHT_MULTI_CLEAR_BONUS: float = 22.0
+BLOCK_HEURISTIC_WEIGHT_COMBO_BONUS: float = 16.0
+BLOCK_HEURISTIC_WEIGHT_PIECE_CELLS: float = 1.6
+BLOCK_HEURISTIC_WEIGHT_HOLES: float = -11.5
+BLOCK_HEURISTIC_WEIGHT_ROW_TRANSITIONS: float = -2.2
+BLOCK_HEURISTIC_WEIGHT_COL_TRANSITIONS: float = -2.2
+BLOCK_HEURISTIC_WEIGHT_NEAR_FULL_LINE: float = 3.8
+BLOCK_HEURISTIC_WEIGHT_EMPTY_CENTER: float = 1.2
+BLOCK_HEURISTIC_WEIGHT_3X3_ROOM: float = 5.5
+BLOCK_LOOKAHEAD_TOP_K: int = 8
+
+# Bộ đếm an toàn, chống kẹt & chống đọc sai lúc nổ hạt
+BLOCK_POLL_INTERVAL_SEC: float = 0.06
+BLOCK_ANIM_SETTLE_WAIT_SEC: float = 0.12
+BLOCK_BOARD_VERIFY_TIMEOUT_SEC: float = 0.45
+BLOCK_MAX_CONSECUTIVE_MISSES: int = 5
+BLOCK_UNKNOWN_SCREEN_SLEEP_SEC: float = 0.45
+BLOCK_NO_MOVE_RETRY_LIMIT: int = 4
+
+# Thông số trình mô phỏng (Simulator giống video mẫu để test offline)
+BLOCK_SIM_WIDTH: int = 450
+BLOCK_SIM_HEIGHT: int = 800
+BLOCK_SIM_ROUND_DURATION_SEC: float = 60.0
+BLOCK_SIM_POINTS_PER_CELL: int = 10
+BLOCK_SIM_POINTS_PER_LINE: int = 100
+BLOCK_SIM_COMBO_STEP_BONUS: int = 60
+BLOCK_SIM_PARTICLE_DURATION_SEC: float = 0.32
+
 
 

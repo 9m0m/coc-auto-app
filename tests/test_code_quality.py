@@ -1022,6 +1022,19 @@ class TestCodeQuality(unittest.TestCase):
         self.assertEqual(taps.count("Rải Mồi"), 1, "Luck không tăng phải dừng ngay sau 1 gói, không rải tiếp")
         self.assertGreater(cd_stuck, 0.0)
 
+        # 7. Bảo vệ #5: Không đọc được Cỏ 4 lá -> 0 cú tap và ghi log chẩn đoán rõ để debug
+        taps.clear()
+        logs.clear()
+        f_unreadable = _make_fishing_frame(luck_ch=None, bait_str="21")
+        with mock.patch.object(fishing, "safe_grab", return_value=f_unreadable), \
+             mock.patch.object(fishing, "_sleep_check", return_value=False):
+            cd_un = fishing._ensure_fishing_bait_luck(
+                None, vp, 8, lambda x, y, d, f: taps.append(d), stop_ev, logs.append, []
+            )
+        self.assertEqual(len(taps), 0)
+        self.assertEqual(cd_un, 0.0)
+        self.assertTrue(any("Cỏ 4 lá" in m and "bỏ qua rải mồi" in m for m in logs))
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestCodeQuality)
