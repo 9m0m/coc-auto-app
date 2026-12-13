@@ -117,6 +117,7 @@ class TestBlockPuzzleCases(unittest.TestCase):
             return True, 0
 
         with mock.patch.object(block_puzzle, "create_capture_session", return_value=fake_sct) as m_cap, \
+             mock.patch.object(block_puzzle, "_resolve_exact_render_viewport", side_effect=lambda _h, v: v), \
              mock.patch.object(block_puzzle, "post_background_swipe", side_effect=_fake_swipe), \
              mock.patch.object(block_puzzle, "_sleep_check", return_value=False):
             st = block_puzzle.run_block_puzzle_loop(
@@ -128,7 +129,7 @@ class TestBlockPuzzleCases(unittest.TestCase):
                 target_score=8000,
                 pace_profile="human_fast",
                 lift_offset_cells=0.50,
-                get_hwnd_func=lambda: 854252,
+                get_hwnd_func=lambda: 999999,
             )
 
         m_cap.assert_called_once_with(None, capture_mode="mss")
@@ -140,6 +141,63 @@ class TestBlockPuzzleCases(unittest.TestCase):
         self.assertEqual(len(drag_calls), 1)
         self.assertEqual(st.moves_placed, 1)
         self.assertTrue(any("#1 · Slot" in m for m in logs))
+
+    def test_win32_to_adb_hybrid_fallback_and_adb_mode(self):
+        """Nếu Win32 Ngầm không nhấc được mảnh 3 lần đầu -> tự chuyển kéo ADB (giữ MSS & Lift 0.50)."""
+        import threading
+        from unittest import mock
+        from modules.block_puzzle_sim import BlockPuzzleSimEngine
+
+        sim = BlockPuzzleSimEngine(seed=105, lift_offset_cells=0.50)
+        vp = (1414, 211, sim.width, sim.height)
+        stop_ev = threading.Event()
+        logs = []
+        win32_calls = []
+        adb_swipes = []
+
+        class _FakeSct:
+            def grab(self, region):
+                return sim.render_frame(draw_debug_overlay=False)
+
+            def close(self):
+                pass
+
+        class _FakeADB:
+            active_serial = "127.0.0.1:5555"
+            screen_size = (sim.width, sim.height)
+            last_error = ""
+
+            def swipe(self, x1, y1, x2, y2, duration_ms=120):
+                adb_swipes.append((x1, y1, x2, y2))
+                sim.try_drop_by_pixels((x1, y1), (x2, y2))
+                stop_ev.set()
+                return True
+
+        def _noop_win32(*args, **kwargs):
+            win32_calls.append(args)
+            return True, 0  # Gửi Win32 OK nhưng game không phản hồi (mảnh không rơi vào bảng)
+
+        with mock.patch.object(block_puzzle, "create_capture_session", return_value=_FakeSct()), \
+             mock.patch.object(block_puzzle, "_resolve_exact_render_viewport", side_effect=lambda _h, v: v), \
+             mock.patch.object(block_puzzle, "post_background_swipe", side_effect=_noop_win32), \
+             mock.patch.object(block_puzzle, "_sleep_check", return_value=False):
+            st = block_puzzle.run_block_puzzle_loop(
+                adb=_FakeADB(),
+                get_viewport_func=lambda: vp,
+                stop_event=stop_ev,
+                log_cb=logs.append,
+                capture_mode="mss",
+                target_score=8000,
+                pace_profile="human_fast",
+                lift_offset_cells=0.50,
+                get_hwnd_func=lambda: 854252,
+            )
+
+        self.assertEqual(len(win32_calls), 3)
+        self.assertEqual(len(adb_swipes), 1)
+        self.assertEqual(st.moves_placed, 1)
+        self.assertAlmostEqual(st.lift_offset_cells, 0.50, places=2)
+        self.assertTrue(any("Tự chuyển sang kéo ADB" in m for m in logs))
 
 
 if __name__ == "__main__":

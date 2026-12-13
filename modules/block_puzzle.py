@@ -21,6 +21,8 @@ import config
 from core.adb_manager import ADBManager
 from core.viewport import (
     ERROR_ACCESS_DENIED,
+    find_render_child_hwnd,
+    get_window_rect,
     post_background_swipe,
     screen_to_android,
 )
@@ -997,8 +999,31 @@ def _vp_to_region(vp: Tuple[int, int, int, int]) -> Dict[str, int]:
     }
 
 
+def _resolve_exact_render_viewport(
+    hwnd: Optional[int],
+    fallback_vp: Tuple[int, int, int, int],
+) -> Tuple[int, int, int, int]:
+    """
+    Ưu tiên lấy chính xác hình chữ nhật của cửa sổ con render Android (ví dụ 389×692 trên BlueStacks 5)
+    để tránh bị cắt hụt lề phải khi tính tọa độ kéo và ánh xạ sang Android (900×1600).
+    """
+    if not hwnd:
+        return fallback_vp
+    try:
+        child_hwnd = find_render_child_hwnd(hwnd, expected_vp=fallback_vp)
+        if child_hwnd and child_hwnd != hwnd:
+            rx, ry, rw, rh = get_window_rect(child_hwnd)
+            if rw >= 200 and rh >= 300:
+                aspect = rw / float(rh)
+                if 0.45 <= aspect <= 0.72:
+                    return int(rx), int(ry), int(rw), int(rh)
+    except Exception as exc:
+        logger.warning("Không lấy được rect render child cho Xếp Gạch: %s", exc)
+    return fallback_vp
+
+
 def _perform_drag_piece(
-    capture_mode: str,
+    drag_transport: str,
     adb: Optional[ADBManager],
     vp: Tuple[int, int, int, int],
     start_rel_px: Tuple[int, int],
@@ -1012,13 +1037,13 @@ def _perform_drag_piece(
     uipi_warned_ref: List[bool],
 ) -> bool:
     """Thực thi thao tác kéo mảnh từ khay lên bảng (hỗ trợ Win32 Ngầm không chiếm chuột & ADB)."""
-    g_left, g_top, _, _ = vp
+    g_left, g_top, g_w, g_h = vp
     sx = g_left + int(start_rel_px[0])
     sy = g_top + int(start_rel_px[1])
     ex = g_left + int(end_rel_px[0])
     ey = g_top + int(end_rel_px[1])
 
-    if capture_mode == "mss" and hwnd is not None:
+    if drag_transport == "win32_bg" and hwnd is not None:
         ok, err = post_background_swipe(
             hwnd,
             sx,
@@ -1040,11 +1065,16 @@ def _perform_drag_piece(
                 log_cb(f"[Xếp Gạch] Lỗi gửi kéo ngầm Win32 (mã lỗi: {err}, start=({sx},{sy}) -> end=({ex},{ey})).")
         return ok
 
-    if adb is not None and adb.active_serial and adb.screen_size:
-        ax1, ay1 = screen_to_android(sx, sy, vp, adb.screen_size)
-        ax2, ay2 = screen_to_android(ex, ey, vp, adb.screen_size)
-        return adb.swipe(ax1, ay1, ax2, ay2, duration_ms=duration_ms)
+    if adb is not None and adb.active_serial:
+        android_sz = adb.screen_size if adb.screen_size else (int(g_w), int(g_h))
+        ax1, ay1 = screen_to_android(sx, sy, vp, android_sz)
+        ax2, ay2 = screen_to_android(ex, ey, vp, android_sz)
+        ok_adb = adb.swipe(ax1, ay1, ax2, ay2, duration_ms=duration_ms)
+        if not ok_adb:
+            log_cb(f"[Xếp Gạch] Lỗi gửi lệnh kéo ADB ({adb.last_error or 'không phản hồi'}).")
+        return ok_adb
 
+    log_cb("[Xếp Gạch] Không có kênh kéo khả dụng (kiểm tra cửa sổ giả lập hoặc kết nối ADB).")
     return False
 
 
@@ -1136,6 +1166,8 @@ def run_block_puzzle_loop(
     eff_vp_getter = (
         make_adb_viewport_getter(sct, adb) if capture_mode == "adb" else get_viewport_func
     )
+    drag_transport = "win32_bg" if capture_mode == "mss" else "adb"
+    win32_zero_place_misses = 0
     uipi_warned: List[bool] = []
     cached_geom: Optional[BoardGeometry] = None
     last_unknown_log = 0.0
@@ -1152,6 +1184,10 @@ def run_block_puzzle_loop(
                 if _sleep_check(unknown_wait, stop_event):
                     break
                 continue
+
+            hwnd = get_hwnd_func() if get_hwnd_func is not None else None
+            if capture_mode == "mss" and hwnd is not None:
+                vp = _resolve_exact_render_viewport(hwnd, vp)
 
             frame = safe_grab(sct, _vp_to_region(vp))
             if frame is None or frame.size == 0:
@@ -1224,12 +1260,11 @@ def run_block_puzzle_loop(
             drag_ms = random.randint(int(drag_range[0]), int(drag_range[1]))
             arc_px = random.choice([-1, 1]) * random.randint(max(1, arc_max // 2), max(2, arc_max))
 
-            hwnd = get_hwnd_func() if get_hwnd_func is not None else None
             before_board = obs.board
             before_slot_sig = move.piece.signature
 
             ok = _perform_drag_piece(
-                capture_mode=capture_mode,
+                drag_transport=drag_transport,
                 adb=adb,
                 vp=vp,
                 start_rel_px=start_j,
@@ -1243,6 +1278,9 @@ def run_block_puzzle_loop(
                 uipi_warned_ref=uipi_warned,
             )
             if not ok:
+                if drag_transport == "win32_bg" and adb is not None and adb.active_serial:
+                    drag_transport = "adb"
+                    log_cb("[Xếp Gạch] Win32 Ngầm bị chặn -> Tự chuyển sang kéo ADB (vẫn giữ MSS đọc ảnh siêu tốc)!")
                 if _sleep_check(drag_retry_wait, stop_event):
                     break
                 continue
@@ -1271,6 +1309,7 @@ def run_block_puzzle_loop(
 
             if placed_ok:
                 state.consecutive_misses = 0
+                win32_zero_place_misses = 0
                 state.moves_placed += 1
                 state.lines_cleared_est += move.lines_cleared
                 state.combo_streak = (state.combo_streak + 1) if move.lines_cleared > 0 else 0
@@ -1283,6 +1322,18 @@ def run_block_puzzle_loop(
                     )
             else:
                 state.consecutive_misses += 1
+                if drag_transport == "win32_bg" and state.moves_placed == 0:
+                    win32_zero_place_misses += 1
+                    if win32_zero_place_misses >= 3 and adb is not None and adb.active_serial:
+                        drag_transport = "adb"
+                        state.consecutive_misses = 0
+                        state.lift_offset_cells = float(lift_offset_cells)
+                        state.lift_probe_index = 0
+                        log_cb(
+                            f"[Xếp Gạch] Win32 Ngầm chưa nhấc được mảnh -> Tự chuyển sang kéo ADB "
+                            f"(giữ MSS chụp ảnh 15ms, Lift={state.lift_offset_cells:.2f} ô)!"
+                        )
+                        continue
                 if state.consecutive_misses >= max_misses:
                     cached_geom = None
                     state.consecutive_misses = 0
