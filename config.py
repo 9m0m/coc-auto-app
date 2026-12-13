@@ -801,32 +801,32 @@ BLOCK_DEFAULT_TARGET_SCORE: int = 8000
 BLOCK_TARGET_SCORE_JITTER_LOW: int = 180
 BLOCK_TARGET_SCORE_JITTER_HIGH: int = 360
 
-# Hồ sơ tốc độ thao tác giống người cho ván 30 giây (tối ưu đủ nhanh để cán 8,000đ chỉ trong ~17-20s rồi tự dừng đẹp)
+# Hồ sơ tốc độ thao tác giống người cho ván 30 giây (đã bù settle_ms cho quán tính kéo thật của game)
 BLOCK_DEFAULT_PACE_PROFILE: str = "human_fast"
 BLOCK_PACE_PROFILES = {
     "human_relaxed": {
         "label": "Thoải mái (Aim 5k–6.5k / 30s)",
-        "drag_ms": (90, 125),
-        "pause_sec": (0.04, 0.08),
+        "drag_ms": (135, 195),
+        "pause_sec": (0.09, 0.17),
         "jitter_px": 3,
-        "bezier_arc_px": 9,
-        "settle_ms": 36,
+        "bezier_arc_px": 10,
+        "settle_ms": 48,
     },
     "human_fast": {
         "label": "Giống người nhanh (Aim 8k / 30s · Khuyên dùng)",
-        "drag_ms": (60, 88),
-        "pause_sec": (0.02, 0.045),
+        "drag_ms": (95, 140),
+        "pause_sec": (0.05, 0.11),
         "jitter_px": 2,
-        "bezier_arc_px": 7,
-        "settle_ms": 30,
+        "bezier_arc_px": 8,
+        "settle_ms": 52,
     },
     "turbo_test": {
         "label": "Nhanh (Test / 10k+ / 30s)",
-        "drag_ms": (38, 56),
-        "pause_sec": (0.008, 0.020),
+        "drag_ms": (65, 95),
+        "pause_sec": (0.03, 0.06),
         "jitter_px": 2,
-        "bezier_arc_px": 4,
-        "settle_ms": 22,
+        "bezier_arc_px": 5,
+        "settle_ms": 38,
     },
 }
 
@@ -851,11 +851,11 @@ BLOCK_LOOKAHEAD_FOLLOWUP_WEIGHT: float = 0.65
 BLOCK_LOOKAHEAD_DEADEND_PENALTY: float = -180.0
 
 # Bộ đếm an toàn, chống kẹt & chống đọc sai lúc nổ hạt / nảy ngược về khay (tối ưu cho ván 30 giây)
-BLOCK_POLL_INTERVAL_SEC: float = 0.025
-BLOCK_ANIM_SETTLE_WAIT_SEC: float = 0.045
+BLOCK_POLL_INTERVAL_SEC: float = 0.04
+BLOCK_ANIM_SETTLE_WAIT_SEC: float = 0.07
 BLOCK_VERIFY_RETRY_WAIT_SEC: float = 0.11
-BLOCK_DRAG_RETRY_WAIT_SEC: float = 0.15
-BLOCK_COMBO_EXTRA_PAUSE_RANGE = (0.015, 0.035)
+BLOCK_DRAG_RETRY_WAIT_SEC: float = 0.20
+BLOCK_COMBO_EXTRA_PAUSE_RANGE = (0.03, 0.07)
 BLOCK_LIFT_PROBE_MISS_THRESHOLD: int = 1
 BLOCK_MOVE_FAIL_BAN_THRESHOLD: int = 2
 BLOCK_WIN32_FALLBACK_MISS_THRESHOLD: int = 4
