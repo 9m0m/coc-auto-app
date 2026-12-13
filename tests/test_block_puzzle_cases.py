@@ -15,6 +15,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
+import config
 from modules import block_puzzle
 from modules.block_puzzle_sim import run_headless_simulation
 
@@ -193,11 +194,101 @@ class TestBlockPuzzleCases(unittest.TestCase):
                 get_hwnd_func=lambda: 854252,
             )
 
-        self.assertEqual(len(win32_calls), 3)
+        self.assertEqual(len(win32_calls), int(getattr(config, "BLOCK_WIN32_FALLBACK_MISS_THRESHOLD", 4)))
         self.assertEqual(len(adb_swipes), 1)
         self.assertEqual(st.moves_placed, 1)
         self.assertAlmostEqual(st.lift_offset_cells, 0.50, places=2)
         self.assertTrue(any("Tự chuyển sang kéo ADB" in m for m in logs))
+
+    def test_choose_best_move_respects_excluded_moves(self):
+        """excluded_moves phải bỏ qua nước vừa kéo trượt và chọn nước hợp lệ tốt thứ hai."""
+        board = [[0] * 8 for _ in range(8)]
+        p0 = block_puzzle.TrayPiece(0, ((0, 0), (0, 1), (1, 0), (1, 1)), 2, 2, 85, 629)
+        p1 = block_puzzle.TrayPiece(1, ((0, 0), (1, 0), (1, 1)), 2, 2, 196, 629)
+        first = block_puzzle.choose_best_move(board, [p0, p1, None], enable_lookahead=True)
+        self.assertIsNotNone(first)
+        second = block_puzzle.choose_best_move(
+            board,
+            [p0, p1, None],
+            enable_lookahead=True,
+            excluded_moves=[(first.slot_index, first.target_row, first.target_col)],
+        )
+        self.assertIsNotNone(second)
+        self.assertNotEqual(
+            (first.slot_index, first.target_row, first.target_col),
+            (second.slot_index, second.target_row, second.target_col),
+        )
+
+    def test_stuck_move_detected_and_banned_despite_tray_shrink(self):
+        """
+        Tái hiện đúng lỗi thực tế: kéo 1 nước bị game trả về khay (bảng 8×8 không đổi dù mảnh đang thu nhỏ).
+        Bot KHÔNG được đếm nhầm là đặt thành công, phải cấm tạm nước kẹt sau 2 lần và chuyển sang nước khác!
+        """
+        import threading
+        from unittest import mock
+        from modules.block_puzzle_sim import BlockPuzzleSimEngine
+
+        sim = BlockPuzzleSimEngine(seed=109, lift_offset_cells=0.25)
+        vp = (1414, 211, sim.width, sim.height)
+        stop_ev = threading.Event()
+        logs = []
+        chosen_moves = []
+
+        # Lấy trước nước đi #1 của AI để cố tình chặn riêng nước đó (giả lập nước bị kẹt)
+        init_frame = sim.render_frame(draw_debug_overlay=False)
+        init_obs = block_puzzle.observe_block_frame(init_frame)
+        blocked_mv = block_puzzle.choose_best_move(init_obs.board, init_obs.tray, enable_lookahead=True)
+        self.assertIsNotNone(blocked_mv)
+        blocked_key = (blocked_mv.slot_index, blocked_mv.target_row, blocked_mv.target_col)
+
+        class _FakeSct:
+            def grab(self, region):
+                return sim.render_frame(draw_debug_overlay=False)
+
+            def close(self):
+                pass
+
+        real_choose = block_puzzle.choose_best_move
+
+        def _spy_choose(*args, **kwargs):
+            mv = real_choose(*args, **kwargs)
+            if mv is not None:
+                chosen_moves.append((mv.slot_index, mv.target_row, mv.target_col))
+            return mv
+
+        def _selective_swipe(hwnd, x1, y1, x2, y2, **kwargs):
+            cur_key = chosen_moves[-1] if chosen_moves else None
+            if cur_key == blocked_key:
+                # Chặn hoàn toàn nước kẹt (bảng không đổi)
+                return True, 0
+            # Nước khác được đặt thành công -> dừng vòng lặp
+            sim.try_drop_by_pixels((x1 - vp[0], y1 - vp[1]), (x2 - vp[0], y2 - vp[1]))
+            stop_ev.set()
+            return True, 0
+
+        with mock.patch.object(block_puzzle, "create_capture_session", return_value=_FakeSct()), \
+             mock.patch.object(block_puzzle, "_resolve_exact_render_viewport", side_effect=lambda _h, v: v), \
+             mock.patch.object(block_puzzle, "choose_best_move", side_effect=_spy_choose), \
+             mock.patch.object(block_puzzle, "post_background_swipe", side_effect=_selective_swipe), \
+             mock.patch.object(block_puzzle, "_sleep_check", return_value=False):
+            st = block_puzzle.run_block_puzzle_loop(
+                adb=None,
+                get_viewport_func=lambda: vp,
+                stop_event=stop_ev,
+                log_cb=logs.append,
+                capture_mode="mss",
+                target_score=8000,
+                pace_profile="human_fast",
+                lift_offset_cells=0.25,
+                get_hwnd_func=lambda: 999999,
+            )
+
+        # Phải thử blocked_key đúng 2 lần rồi chuyển ngay sang nước khác và đặt thành công (moves_placed == 1)
+        self.assertEqual(chosen_moves.count(blocked_key), 2)
+        self.assertGreaterEqual(len(chosen_moves), 3)
+        self.assertNotEqual(chosen_moves[-1], blocked_key)
+        self.assertEqual(st.moves_placed, 1)
+        self.assertTrue(any("Chuyển sang mảnh/vị trí khác" in m for m in logs))
 
 
 if __name__ == "__main__":

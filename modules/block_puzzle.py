@@ -11,7 +11,7 @@ import random
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import cv2
 import numpy as np
@@ -454,6 +454,13 @@ def read_tray_pieces(frame: np.ndarray, geom: BoardGeometry) -> List[Optional[Tr
     if open_k_sz % 2 == 0:
         open_k_sz += 1
     k_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (open_k_sz, open_k_sz))
+    close_k_sz = max(3, int(round(mini_sz * 0.28)))
+    if close_k_sz % 2 == 0:
+        close_k_sz += 1
+    k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (close_k_sz, close_k_sz))
+    oversize_cells = float(getattr(config, "BLOCK_TRAY_OVERSIZE_DIM_CELLS", 4.2))
+    min_cell_area_ratio = float(getattr(config, "BLOCK_TRAY_MIN_CELL_AREA_RATIO", 0.55))
+    min_cell_pixels = max(12, int(round(mini_sz * mini_sz * min_cell_area_ratio)))
 
     results: List[Optional[TrayPiece]] = []
     img_h, img_w = frame.shape[:2]
@@ -477,12 +484,22 @@ def read_tray_pieces(frame: np.ndarray, geom: BoardGeometry) -> List[Optional[Tr
         thresh_v = max(float(bright_v_min), bg_v + bright_diff_min)
         fg_mask = (v_chan >= thresh_v).astype(np.uint8) * 255
 
-        # Morphological Opening với kernel ~28% mini-block để triệt tiêu hoàn toàn vòng tròn vàng & sao đang spawn
+        # Morphological Opening với kernel ~40% mini-block để triệt tiêu hoàn toàn vòng tròn vàng & sao đang spawn
         fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_OPEN, k_open)
+
+        # Nối nhẹ các rãnh 1-2px giữa ô gạch cùng mảnh rồi giữ lại thành phần liên thông lớn nhất
+        # -> loại bỏ hoàn toàn sao vàng bay lơ lửng làm lệch tâm kéo (start_y)
+        bridged = cv2.morphologyEx(fg_mask, cv2.MORPH_CLOSE, k_close)
+        n_cc, labels, stats, _ = cv2.connectedComponentsWithStats(bridged, connectivity=4)
+        if n_cc <= 1:
+            results.append(None)
+            continue
+        best_cc = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+        fg_mask = np.where(labels == best_cc, fg_mask, 0).astype(np.uint8)
 
         nz_count = int(np.count_nonzero(fg_mask))
         slot_area = max(1, fg_mask.shape[0] * fg_mask.shape[1])
-        if nz_count < int(slot_area * min_area_ratio):
+        if nz_count < max(int(slot_area * min_area_ratio), min_cell_pixels):
             results.append(None)
             continue
 
@@ -495,6 +512,11 @@ def read_tray_pieces(frame: np.ndarray, geom: BoardGeometry) -> List[Optional[Tr
         by1, by2 = int(ys.min()), int(ys.max()) + 1
         bw = max(1, bx2 - bx1)
         bh = max(1, by2 - by1)
+
+        # Bỏ qua mảnh đang nảy ngược về khay ở kích thước phóng to (chưa thu nhỏ xong về mini-scale)
+        if bw > mini_sz * oversize_cells and bh > mini_sz * oversize_cells:
+            results.append(None)
+            continue
 
         cols = max(1, min(max_dim, int(round(bw / mini_sz))))
         rows = max(1, min(max_dim, int(round(bh / mini_sz))))
@@ -853,15 +875,18 @@ def choose_best_move(
     tray: Sequence[Optional[TrayPiece]],
     combo_streak: int = 0,
     enable_lookahead: bool = True,
+    excluded_moves: Optional[Sequence[Tuple[int, int, int]]] = None,
 ) -> Optional[BlockMove]:
     """
     Tìm nước đặt gạch tối ưu nhất từ các mảnh đang có trong khay (hỗ trợ 2-ply lookahead).
+    Hỗ trợ loại trừ tạm các nước (slot_index, row, col) vừa kéo trượt để tránh kẹt vòng lặp.
     Trả về BlockMove tốt nhất hoặc None nếu không còn nước hợp lệ nào.
     """
     if not board:
         return None
     grid_n = len(board)
     bitrows = board_to_bitrows(board)
+    excluded_set: Set[Tuple[int, int, int]] = set(excluded_moves) if excluded_moves else set()
 
     available: List[Tuple[int, TrayPiece, Tuple[int, ...]]] = []
     for piece in tray:
@@ -878,6 +903,8 @@ def choose_best_move(
         max_c = grid_n - piece.cols + 1
         for r in range(max_r):
             for c in range(max_c):
+                if (slot_idx, r, c) in excluded_set:
+                    continue
                 if not can_place_piece(bitrows, p_masks, r, c):
                     continue
                 next_bits, cleared = apply_piece_and_clear(bitrows, p_masks, r, c)
@@ -1143,14 +1170,24 @@ def run_block_puzzle_loop(
     settle_ms = int(pace_cfg["settle_ms"])  # type: ignore
 
     poll_sec = float(getattr(config, "BLOCK_POLL_INTERVAL_SEC", 0.06))
-    anim_wait = float(getattr(config, "BLOCK_ANIM_SETTLE_WAIT_SEC", 0.12))
-    drag_retry_wait = float(getattr(config, "BLOCK_DRAG_RETRY_WAIT_SEC", 0.25))
-    combo_pause_min, combo_pause_max = getattr(config, "BLOCK_COMBO_EXTRA_PAUSE_RANGE", (0.08, 0.16))
-    lift_probe_thresh = int(getattr(config, "BLOCK_LIFT_PROBE_MISS_THRESHOLD", 2))
-    unknown_wait = float(getattr(config, "BLOCK_UNKNOWN_SCREEN_SLEEP_SEC", 0.45))
-    max_misses = int(getattr(config, "BLOCK_MAX_CONSECUTIVE_MISSES", 5))
+    anim_wait = float(getattr(config, "BLOCK_ANIM_SETTLE_WAIT_SEC", 0.07))
+    verify_retry_wait = float(getattr(config, "BLOCK_VERIFY_RETRY_WAIT_SEC", 0.11))
+    drag_retry_wait = float(getattr(config, "BLOCK_DRAG_RETRY_WAIT_SEC", 0.20))
+    combo_pause_min, combo_pause_max = getattr(config, "BLOCK_COMBO_EXTRA_PAUSE_RANGE", (0.03, 0.07))
+    lift_probe_thresh = max(1, int(getattr(config, "BLOCK_LIFT_PROBE_MISS_THRESHOLD", 1)))
+    move_ban_thresh = max(1, int(getattr(config, "BLOCK_MOVE_FAIL_BAN_THRESHOLD", 2)))
+    win32_fallback_thresh = max(2, int(getattr(config, "BLOCK_WIN32_FALLBACK_MISS_THRESHOLD", 4)))
+    unknown_wait = float(getattr(config, "BLOCK_UNKNOWN_SCREEN_SLEEP_SEC", 0.35))
+    max_misses = int(getattr(config, "BLOCK_MAX_CONSECUTIVE_MISSES", 6))
     no_move_limit = int(getattr(config, "BLOCK_NO_MOVE_RETRY_LIMIT", 4))
-    lift_candidates = tuple(getattr(config, "BLOCK_LIFT_OFFSET_OPTIONS", (0.0, 0.75, 1.25, 1.75)))
+    lift_candidates = tuple(getattr(config, "BLOCK_LIFT_OFFSET_OPTIONS", (0.25, 0.0, 0.50, 0.85, -0.25)))
+
+    # Khởi tạo lift_probe_index khớp với giá trị Lift ban đầu để lần dò đầu tiên luôn chuyển sang mốc mới
+    if lift_candidates:
+        state.lift_probe_index = min(
+            range(len(lift_candidates)),
+            key=lambda i: abs(float(lift_candidates[i]) - state.lift_offset_cells),
+        )
 
     target_desc = (
         f"~{state.effective_target_score:,}đ (mốc {state.target_score:,}đ)"
@@ -1167,7 +1204,9 @@ def run_block_puzzle_loop(
         make_adb_viewport_getter(sct, adb) if capture_mode == "adb" else get_viewport_func
     )
     drag_transport = "win32_bg" if capture_mode == "mss" else "adb"
-    win32_zero_place_misses = 0
+    win32_miss_streak = 0
+    banned_moves: Set[Tuple[int, int, int]] = set()
+    move_fail_counts: Dict[Tuple[int, int, int], int] = {}
     uipi_warned: List[bool] = []
     cached_geom: Optional[BoardGeometry] = None
     last_unknown_log = 0.0
@@ -1202,6 +1241,8 @@ def run_block_puzzle_loop(
             obs = observe_block_frame(frame, cached_geom=cached_geom)
             if not obs.active or obs.geometry is None:
                 cached_geom = None
+                banned_moves.clear()
+                move_fail_counts.clear()
                 now = time.time()
                 if now - last_unknown_log >= 3.0:
                     log_cb("[Xếp Gạch] Đang chờ màn hình Event Xếp Gạch 8×8 xuất hiện...")
@@ -1228,7 +1269,33 @@ def run_block_puzzle_loop(
                     break
                 continue
 
-            move = choose_best_move(obs.board, obs.tray, combo_streak=state.combo_streak, enable_lookahead=True)
+            move = choose_best_move(
+                obs.board,
+                obs.tray,
+                combo_streak=state.combo_streak,
+                enable_lookahead=True,
+                excluded_moves=banned_moves,
+            )
+            if move is None and banned_moves:
+                # Đã loại trừ hết nước khả dụng -> mở khóa lại danh sách (ưu tiên chuyển kéo ADB nếu đang dùng Win32)
+                banned_moves.clear()
+                move_fail_counts.clear()
+                if drag_transport == "win32_bg" and adb is not None and adb.active_serial:
+                    drag_transport = "adb"
+                    win32_miss_streak = 0
+                    state.consecutive_misses = 0
+                    state.lift_offset_cells = float(lift_offset_cells)
+                    log_cb(
+                        f"[Xếp Gạch] Win32 Ngầm kéo trượt liên tục -> Tự chuyển sang kéo ADB "
+                        f"(giữ MSS chụp ảnh 15ms, Lift={state.lift_offset_cells:.2f} ô)!"
+                    )
+                move = choose_best_move(
+                    obs.board,
+                    obs.tray,
+                    combo_streak=state.combo_streak,
+                    enable_lookahead=True,
+                )
+
             if move is None:
                 state.no_move_retries += 1
                 if state.no_move_retries >= no_move_limit:
@@ -1261,7 +1328,7 @@ def run_block_puzzle_loop(
             arc_px = random.choice([-1, 1]) * random.randint(max(1, arc_max // 2), max(2, arc_max))
 
             before_board = obs.board
-            before_slot_sig = move.piece.signature
+            before_score = state.last_confirmed_score
 
             ok = _perform_drag_piece(
                 drag_transport=drag_transport,
@@ -1289,27 +1356,47 @@ def run_block_puzzle_loop(
             if _sleep_check(anim_wait, stop_event):
                 break
 
-            # Kiểm tra mảnh đã thực sự rơi vào bảng chưa (tự bù Lift Offset nếu liên tục trượt)
+            # Xác minh thực tế dựa trên trạng thái BẢNG 8×8 / ĐIỂM / NỔ SÁNG (không bị đánh lừa khi mảnh đang thu nhỏ về khay)
+            placed_ok = False
             verify_frame = safe_grab(sct, _vp_to_region(vp))
-            placed_ok = True
             if verify_frame is not None and verify_frame.size > 0:
                 after_obs = observe_block_frame(verify_frame, cached_geom=cached_geom)
                 if after_obs.active:
-                    same_board = after_obs.board == before_board
-                    after_piece = (
-                        after_obs.tray[move.slot_index]
-                        if move.slot_index < len(after_obs.tray)
-                        else None
-                    )
-                    same_slot = after_piece is not None and after_piece.signature == before_slot_sig
-                    if same_board and same_slot and not after_obs.has_heavy_flash:
-                        placed_ok = False
                     if after_obs.score is not None:
                         _update_confirmed_score(state, after_obs.score)
+                    if (
+                        after_obs.board != before_board
+                        or after_obs.has_heavy_flash
+                        or state.last_confirmed_score > before_score
+                    ):
+                        placed_ok = True
+                    else:
+                        # Bảng chưa đổi sau 70ms -> chờ thêm 110ms cho hiệu ứng snap trễ hoặc nảy ngược về khay lắng hẳn
+                        if _sleep_check(verify_retry_wait, stop_event):
+                            break
+                        verify_frame_2 = safe_grab(sct, _vp_to_region(vp))
+                        if verify_frame_2 is not None and verify_frame_2.size > 0:
+                            after_obs_2 = observe_block_frame(verify_frame_2, cached_geom=cached_geom)
+                            if after_obs_2.active:
+                                if after_obs_2.score is not None:
+                                    _update_confirmed_score(state, after_obs_2.score)
+                                if (
+                                    after_obs_2.board != before_board
+                                    or after_obs_2.has_heavy_flash
+                                    or state.last_confirmed_score > before_score
+                                ):
+                                    placed_ok = True
+                else:
+                    # Màn hình vừa kết thúc ván / chuyển cảnh -> tránh coi là lỗi kéo
+                    placed_ok = True
+            else:
+                placed_ok = True
 
             if placed_ok:
                 state.consecutive_misses = 0
-                win32_zero_place_misses = 0
+                win32_miss_streak = 0
+                banned_moves.clear()
+                move_fail_counts.clear()
                 state.moves_placed += 1
                 state.lines_cleared_est += move.lines_cleared
                 state.combo_streak = (state.combo_streak + 1) if move.lines_cleared > 0 else 0
@@ -1322,18 +1409,35 @@ def run_block_puzzle_loop(
                     )
             else:
                 state.consecutive_misses += 1
-                if drag_transport == "win32_bg" and state.moves_placed == 0:
-                    win32_zero_place_misses += 1
-                    if win32_zero_place_misses >= 3 and adb is not None and adb.active_serial:
+                move_key = (move.slot_index, move.target_row, move.target_col)
+                move_fail_counts[move_key] = move_fail_counts.get(move_key, 0) + 1
+                if move_fail_counts[move_key] >= move_ban_thresh:
+                    banned_moves.add(move_key)
+                    log_cb(
+                        f"[Xếp Gạch] Slot {move.slot_index + 1} -> ({move.target_row},{move.target_col}) chưa khớp "
+                        f"-> Chuyển sang mảnh/vị trí khác!"
+                    )
+
+                if drag_transport == "win32_bg":
+                    win32_miss_streak += 1
+                    if win32_miss_streak >= win32_fallback_thresh and adb is not None and adb.active_serial:
                         drag_transport = "adb"
                         state.consecutive_misses = 0
+                        win32_miss_streak = 0
+                        banned_moves.clear()
+                        move_fail_counts.clear()
                         state.lift_offset_cells = float(lift_offset_cells)
-                        state.lift_probe_index = 0
+                        if lift_candidates:
+                            state.lift_probe_index = min(
+                                range(len(lift_candidates)),
+                                key=lambda i: abs(float(lift_candidates[i]) - state.lift_offset_cells),
+                            )
                         log_cb(
-                            f"[Xếp Gạch] Win32 Ngầm chưa nhấc được mảnh -> Tự chuyển sang kéo ADB "
+                            f"[Xếp Gạch] Win32 Ngầm kéo trượt {win32_fallback_thresh} lần liên tiếp -> Tự chuyển sang kéo ADB "
                             f"(giữ MSS chụp ảnh 15ms, Lift={state.lift_offset_cells:.2f} ô)!"
                         )
                         continue
+
                 if state.consecutive_misses >= max_misses:
                     cached_geom = None
                     state.consecutive_misses = 0

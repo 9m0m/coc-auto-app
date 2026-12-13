@@ -772,6 +772,7 @@ BLOCK_TRAY_BRIGHT_V_MIN: int = 135
 BLOCK_TRAY_BRIGHT_DIFF_MIN: float = 36.0
 BLOCK_TRAY_RING_OPEN_RATIO: float = 0.40
 BLOCK_TRAY_MIN_PIXEL_AREA_RATIO: float = 0.014
+BLOCK_TRAY_MIN_CELL_AREA_RATIO: float = 0.55
 BLOCK_TRAY_CELL_FILL_THRESHOLD: float = 0.34
 BLOCK_TRAY_MAX_PIECE_DIM: int = 5
 
@@ -812,7 +813,7 @@ BLOCK_PACE_PROFILES = {
         "pause_sec": (0.05, 0.11),
         "jitter_px": 2,
         "bezier_arc_px": 8,
-        "settle_ms": 42,
+        "settle_ms": 52,
     },
     "turbo_test": {
         "label": "Nhanh (Test / 10k+ / 30s)",
@@ -820,13 +821,14 @@ BLOCK_PACE_PROFILES = {
         "pause_sec": (0.03, 0.06),
         "jitter_px": 2,
         "bezier_arc_px": 5,
-        "settle_ms": 30,
+        "settle_ms": 38,
     },
 }
 
-# Bù độ nâng ngón tay đo trực tiếp từ video chơi tay thật trên BlueStacks: mảnh nổi cao hơn chuột ~0.50 ô
-BLOCK_DEFAULT_LIFT_OFFSET_CELLS: float = 0.50
-BLOCK_LIFT_OFFSET_OPTIONS = (0.50, 0.0, 0.85, 1.25)
+# Bù độ nâng ngón tay hiệu chỉnh từ video chạy thật trên BlueStacks:
+# +0.25 ô nằm chính giữa vùng snap an toàn (+0.00..+0.40 ô), tránh vượt biên 0.50 ô gây kẹt ở mép bàn
+BLOCK_DEFAULT_LIFT_OFFSET_CELLS: float = 0.25
+BLOCK_LIFT_OFFSET_OPTIONS = (0.25, 0.0, 0.50, 0.85, -0.25)
 
 # Trọng số Heuristic tối ưu cho luật điểm thật (chỉ xóa dòng + chuỗi Liên đòn mới có điểm, giữ bàn cực sạch cho 2×4 & 3×3)
 BLOCK_HEURISTIC_WEIGHT_LINE_CLEAR: float = 38.0
@@ -843,13 +845,17 @@ BLOCK_LOOKAHEAD_TOP_K: int = 8
 BLOCK_LOOKAHEAD_FOLLOWUP_WEIGHT: float = 0.65
 BLOCK_LOOKAHEAD_DEADEND_PENALTY: float = -180.0
 
-# Bộ đếm an toàn, chống kẹt & chống đọc sai lúc nổ hạt (tối ưu cho ván 30 giây)
+# Bộ đếm an toàn, chống kẹt & chống đọc sai lúc nổ hạt / nảy ngược về khay (tối ưu cho ván 30 giây)
 BLOCK_POLL_INTERVAL_SEC: float = 0.04
 BLOCK_ANIM_SETTLE_WAIT_SEC: float = 0.07
+BLOCK_VERIFY_RETRY_WAIT_SEC: float = 0.11
 BLOCK_DRAG_RETRY_WAIT_SEC: float = 0.20
 BLOCK_COMBO_EXTRA_PAUSE_RANGE = (0.03, 0.07)
-BLOCK_LIFT_PROBE_MISS_THRESHOLD: int = 2
-BLOCK_MAX_CONSECUTIVE_MISSES: int = 5
+BLOCK_LIFT_PROBE_MISS_THRESHOLD: int = 1
+BLOCK_MOVE_FAIL_BAN_THRESHOLD: int = 2
+BLOCK_WIN32_FALLBACK_MISS_THRESHOLD: int = 4
+BLOCK_TRAY_OVERSIZE_DIM_CELLS: float = 4.2
+BLOCK_MAX_CONSECUTIVE_MISSES: int = 6
 BLOCK_UNKNOWN_SCREEN_SLEEP_SEC: float = 0.35
 BLOCK_NO_MOVE_RETRY_LIMIT: int = 4
 
