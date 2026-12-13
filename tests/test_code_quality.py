@@ -1066,9 +1066,10 @@ class TestCodeQuality(unittest.TestCase):
             self.assertEqual(obs.tray[0].cells, shape, f"Đọc sai hình #{idx}: {obs.tray[0].cells} != {shape}")
             self.assertEqual(obs.score, sim.score, f"OCR điểm sai: {obs.score} != {sim.score}")
 
-        # 3. Kiểm tra mô phỏng khép kín đạt mục tiêu ~8,000 điểm trong 60s với 0 sai số vision
+        # 3. Kiểm tra mô phỏng khép kín đạt mục tiêu ~8,000 điểm trong ván 30s với 0 sai số vision
         summary = run_headless_simulation(target_score=8000, pace_profile="human_fast", seed=123)
-        self.assertTrue(summary.target_reached, f"Mô phỏng 8k chưa đạt mục tiêu: {summary}")
+        self.assertTrue(summary.target_reached, f"Mô phỏng 8k chưa đạt mục tiêu trong 30s: {summary}")
+        self.assertLessEqual(summary.elapsed_sec, 30.0)
         self.assertEqual(summary.vision_mismatches, 0, f"Có lỗi đọc Vision/OCR: {summary}")
         self.assertGreaterEqual(summary.final_score, 7700)
         self.assertLessEqual(summary.final_score, 10500)

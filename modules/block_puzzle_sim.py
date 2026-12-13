@@ -573,20 +573,27 @@ def run_headless_simulation(
     pace_profile: str = "human_fast",
     seed: int = 42,
     lift_offset_cells: float = 0.0,
-    round_duration_sec: float = 60.0,
+    round_duration_sec: Optional[float] = None,
     max_moves: int = 250,
 ) -> SimRunSummary:
     """
     Chạy mô phỏng toàn bộ quy trình thật (Render khung hình BGR -> OpenCV Vision -> OCR Điểm ->
     AI Solver -> Tọa độ kéo pixel -> Engine đặt mảnh) không cần GUI để kiểm thử định lượng.
     """
-    sim = BlockPuzzleSimEngine(seed=seed, round_duration_sec=round_duration_sec, lift_offset_cells=lift_offset_cells)
+    eff_duration = float(
+        round_duration_sec
+        if round_duration_sec is not None
+        else getattr(config, "BLOCK_SIM_ROUND_DURATION_SEC", 30.0)
+    )
+    sim = BlockPuzzleSimEngine(seed=seed, round_duration_sec=eff_duration, lift_offset_cells=lift_offset_cells)
     rng = random.Random(seed + 1009)
     effective_target = compute_effective_target_score(target_score, rng=rng)
     profiles = getattr(config, "BLOCK_PACE_PROFILES", {})
     pace_cfg = profiles.get(pace_profile, profiles.get("human_fast", {}))
-    drag_range = pace_cfg.get("drag_ms", (145, 225))
-    pause_range = pace_cfg.get("pause_sec", (0.12, 0.25))
+    drag_range = pace_cfg.get("drag_ms", (95, 145))
+    pause_range = pace_cfg.get("pause_sec", (0.06, 0.13))
+    combo_min, combo_max = getattr(config, "BLOCK_COMBO_EXTRA_PAUSE_RANGE", (0.03, 0.07))
+    anim_settle = float(getattr(config, "BLOCK_ANIM_SETTLE_WAIT_SEC", 0.07))
 
     vision_reads = 0
     vision_mismatches = 0
@@ -632,13 +639,12 @@ def run_headless_simulation(
             game_over = True
             break
 
-        # Cộng thời gian kéo + nghỉ giống người chơi thật (chạy tức thời trong chế độ headless)
+        # Cộng thời gian kéo + chờ snap + nghỉ giống người chơi thật (khớp sát live loop)
         drag_sec = rng.uniform(float(drag_range[0]), float(drag_range[1])) / 1000.0
         pause_sec = rng.uniform(float(pause_range[0]), float(pause_range[1]))
         if cleared >= 2:
-            pause_sec += rng.uniform(0.08, 0.16)
-        # Xóa sạch hạt nổ cũ sau khi nghỉ anim giữa 2 nước (giống thời gian thực)
-        sim.step_effects(drag_sec + pause_sec)
+            pause_sec += rng.uniform(float(combo_min), float(combo_max))
+        sim.step_effects(drag_sec + anim_settle + pause_sec)
 
     return SimRunSummary(
         final_score=sim.score,
@@ -725,9 +731,10 @@ def launch_simulator_window(
 
     profiles = getattr(config, "BLOCK_PACE_PROFILES", {})
     pace_cfg = profiles.get(pace_profile, profiles.get("human_fast", {}))
-    drag_range = pace_cfg.get("drag_ms", (145, 225))
-    pause_range = pace_cfg.get("pause_sec", (0.12, 0.25))
-    arc_max = int(pace_cfg.get("bezier_arc_px", 11))
+    drag_range = pace_cfg.get("drag_ms", (95, 145))
+    pause_range = pace_cfg.get("pause_sec", (0.06, 0.13))
+    combo_min, combo_max = getattr(config, "BLOCK_COMBO_EXTRA_PAUSE_RANGE", (0.03, 0.07))
+    arc_max = int(pace_cfg.get("bezier_arc_px", 9))
 
     def _restart_sim() -> None:
         sim_obj: BlockPuzzleSimEngine = state_box["sim"]  # type: ignore
@@ -811,7 +818,9 @@ def launch_simulator_window(
                 state_box["running"] = False
                 state_box["phase"] = "done"
                 sim_obj.active_drag_overlay = None
-                lbl_sub.configure(text=f"Hết 60s! Tổng điểm: {sim_obj.score:,}đ · {sim_obj.moves_placed} nước")
+                lbl_sub.configure(
+                    text=f"Hết {int(round(sim_obj.round_duration_sec))}s! Tổng điểm: {sim_obj.score:,}đ · {sim_obj.moves_placed} nước"
+                )
                 if log_cb is not None:
                     log_cb(f"[Mô Phỏng] Hết giờ · Điểm: {sim_obj.score:,}đ ({sim_obj.moves_placed} nước)")
             elif phase == "think" and now >= float(state_box["phase_end"]):
@@ -879,7 +888,7 @@ def launch_simulator_window(
                     _, cleared, _ = sim_obj.try_drop_by_pixels(p0, p1)
                     pause_s = random.uniform(float(pause_range[0]), float(pause_range[1]))
                     if cleared >= 2:
-                        pause_s += random.uniform(0.08, 0.16)
+                        pause_s += random.uniform(float(combo_min), float(combo_max))
                     state_box["phase"] = "think"
                     state_box["phase_end"] = now + pause_s
 

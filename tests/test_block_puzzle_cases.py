@@ -71,18 +71,18 @@ class TestBlockPuzzleCases(unittest.TestCase):
         self.assertGreaterEqual(summary.final_score, 4800)
 
     def test_human_like_multi_seed_5k_and_8k(self):
-        """Kiểm thử nhiều hạt giống: chế độ human_fast chạm 8k và human_relaxed chạm 5k đều trong 60s."""
-        for seed in (11, 22, 33):
+        """Kiểm thử nhiều hạt giống trong ván 30s: human_fast chạm 8k và human_relaxed chạm 5k đều trong 30s."""
+        for seed in (11, 22, 33, 44, 55):
             s8 = run_headless_simulation(target_score=8000, pace_profile="human_fast", seed=seed)
-            self.assertTrue(s8.target_reached, f"Seed {seed} không đạt 8k: {s8}")
+            self.assertTrue(s8.target_reached, f"Seed {seed} không đạt 8k trong 30s: {s8}")
             self.assertEqual(s8.vision_mismatches, 0)
-            self.assertLessEqual(s8.elapsed_sec, 60.0)
+            self.assertLessEqual(s8.elapsed_sec, 30.0)
 
-        for seed in (44, 55):
+        for seed in (66, 77, 88):
             s5 = run_headless_simulation(target_score=5000, pace_profile="human_relaxed", seed=seed)
-            self.assertTrue(s5.target_reached, f"Seed {seed} không đạt 5k: {s5}")
+            self.assertTrue(s5.target_reached, f"Seed {seed} không đạt 5k trong 30s: {s5}")
             self.assertEqual(s5.vision_mismatches, 0)
-            self.assertLessEqual(s5.elapsed_sec, 60.0)
+            self.assertLessEqual(s5.elapsed_sec, 30.0)
 
 
 if __name__ == "__main__":

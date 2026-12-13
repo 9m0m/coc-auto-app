@@ -793,32 +793,32 @@ BLOCK_DEFAULT_TARGET_SCORE: int = 8000
 BLOCK_TARGET_SCORE_JITTER_LOW: int = 180
 BLOCK_TARGET_SCORE_JITTER_HIGH: int = 360
 
-# Hồ sơ tốc độ thao tác giống người (drag_ms_range, pause_sec_range, jitter_px, bezier_arc_px, settle_ms)
+# Hồ sơ tốc độ thao tác giống người cho ván 30 giây (drag_ms, pause_sec, jitter_px, bezier_arc_px, settle_ms)
 BLOCK_DEFAULT_PACE_PROFILE: str = "human_fast"
 BLOCK_PACE_PROFILES = {
     "human_relaxed": {
-        "label": "Thoải mái (Aim 5k–6.5k)",
-        "drag_ms": (210, 310),
-        "pause_sec": (0.24, 0.42),
+        "label": "Thoải mái (Aim 5k–6.5k / 30s)",
+        "drag_ms": (140, 205),
+        "pause_sec": (0.11, 0.20),
         "jitter_px": 4,
-        "bezier_arc_px": 14,
-        "settle_ms": 60,
+        "bezier_arc_px": 12,
+        "settle_ms": 42,
     },
     "human_fast": {
-        "label": "Giống người nhanh (Aim 8k · Khuyên dùng)",
-        "drag_ms": (145, 225),
-        "pause_sec": (0.12, 0.25),
+        "label": "Giống người nhanh (Aim 8k / 30s · Khuyên dùng)",
+        "drag_ms": (95, 145),
+        "pause_sec": (0.06, 0.13),
         "jitter_px": 3,
-        "bezier_arc_px": 11,
-        "settle_ms": 48,
+        "bezier_arc_px": 9,
+        "settle_ms": 32,
     },
     "turbo_test": {
-        "label": "Nhanh (Test / 10k+)",
-        "drag_ms": (85, 130),
-        "pause_sec": (0.05, 0.11),
+        "label": "Nhanh (Test / 10k+ / 30s)",
+        "drag_ms": (65, 95),
+        "pause_sec": (0.03, 0.06),
         "jitter_px": 2,
-        "bezier_arc_px": 6,
-        "settle_ms": 30,
+        "bezier_arc_px": 5,
+        "settle_ms": 22,
     },
 }
 
@@ -842,20 +842,20 @@ BLOCK_LOOKAHEAD_TOP_K: int = 8
 BLOCK_LOOKAHEAD_FOLLOWUP_WEIGHT: float = 0.55
 BLOCK_LOOKAHEAD_DEADEND_PENALTY: float = -80.0
 
-# Bộ đếm an toàn, chống kẹt & chống đọc sai lúc nổ hạt
-BLOCK_POLL_INTERVAL_SEC: float = 0.06
-BLOCK_ANIM_SETTLE_WAIT_SEC: float = 0.12
-BLOCK_DRAG_RETRY_WAIT_SEC: float = 0.25
-BLOCK_COMBO_EXTRA_PAUSE_RANGE = (0.08, 0.16)
+# Bộ đếm an toàn, chống kẹt & chống đọc sai lúc nổ hạt (tối ưu cho ván 30 giây)
+BLOCK_POLL_INTERVAL_SEC: float = 0.04
+BLOCK_ANIM_SETTLE_WAIT_SEC: float = 0.07
+BLOCK_DRAG_RETRY_WAIT_SEC: float = 0.20
+BLOCK_COMBO_EXTRA_PAUSE_RANGE = (0.03, 0.07)
 BLOCK_LIFT_PROBE_MISS_THRESHOLD: int = 2
 BLOCK_MAX_CONSECUTIVE_MISSES: int = 5
-BLOCK_UNKNOWN_SCREEN_SLEEP_SEC: float = 0.45
+BLOCK_UNKNOWN_SCREEN_SLEEP_SEC: float = 0.35
 BLOCK_NO_MOVE_RETRY_LIMIT: int = 4
 
-# Thông số trình mô phỏng (Simulator giống video mẫu để test offline)
+# Thông số trình mô phỏng (Simulator 30s giống video mẫu để test offline)
 BLOCK_SIM_WIDTH: int = 450
 BLOCK_SIM_HEIGHT: int = 800
-BLOCK_SIM_ROUND_DURATION_SEC: float = 60.0
+BLOCK_SIM_ROUND_DURATION_SEC: float = 30.0
 BLOCK_SIM_POINTS_PER_CELL: int = 10
 BLOCK_SIM_POINTS_PER_LINE: int = 100
 BLOCK_SIM_COMBO_STEP_BONUS: int = 60
