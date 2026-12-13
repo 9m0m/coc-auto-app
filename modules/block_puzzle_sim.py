@@ -731,7 +731,7 @@ def launch_simulator_window(
         "cached_geom": None,
         "plan": None,
         "phase": "think",  # "think" | "drag" | "done"
-        "phase_end": time.time() + 0.35,
+        "phase_end": time.time() + 0.15,
         "drag_start_t": 0.0,
         "drag_dur": 0.18,
         "drag_pts": ((0, 0), (0, 0)),
@@ -754,7 +754,7 @@ def launch_simulator_window(
         state_box["cached_geom"] = None
         state_box["plan"] = None
         state_box["phase"] = "think"
-        state_box["phase_end"] = time.time() + 0.30
+        state_box["phase_end"] = time.time() + 0.15
         state_box["running"] = True
         state_box["last_tick"] = time.time()
         if log_cb is not None:
@@ -882,7 +882,7 @@ def launch_simulator_window(
                 mv: Optional[BlockMove] = state_box["plan"]  # type: ignore
                 p0, p1 = state_box["drag_pts"]  # type: ignore
                 arc = float(state_box["drag_arc"])
-                dur_s = max(0.05, float(state_box["drag_dur"]))
+                dur_s = max(0.03, float(state_box["drag_dur"]))
                 frac = min(1.0, (now - float(state_box["drag_start_t"])) / dur_s)
 
                 trail = [_bezier_point(p0, p1, arc, frac * k / 10.0) for k in range(11)]
@@ -910,15 +910,15 @@ def launch_simulator_window(
         )
 
         frame_bgr = sim_obj.render_frame(draw_debug_overlay=True)
-        frame_rgb = cv2.cvtColor(cv2.resize(frame_bgr, (sim_w, sim_h), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
+        frame_rgb = cv2.cvtColor(cv2.resize(frame_bgr, (sim_w, sim_h), interpolation=cv2.INTER_LINEAR), cv2.COLOR_BGR2RGB)
         pil_img = Image.fromarray(frame_rgb)
         tk_img = ImageTk.PhotoImage(image=pil_img)
         state_box["photo"] = tk_img
         canvas_lbl.configure(image=tk_img)
 
-        win.after(28, _tick)
+        win.after(16, _tick)
 
-    win.after(40, _tick)
+    win.after(20, _tick)
     if is_standalone:
         win.mainloop()
 
