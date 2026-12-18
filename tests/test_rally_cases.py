@@ -672,7 +672,6 @@ class TestRallyCases(unittest.TestCase):
 
         chat_empty = self._create_chat_frame(include_green_btn=False, lien_minh_active=True)
         self.assertTrue(rally._is_chat_open(chat_empty))
-        self.assertTrue(rally._is_lien_minh_tab_active(chat_empty))
         self.assertEqual(rally._find_chat_join_buttons(chat_empty), [])
 
         chat_with_rally = self._create_chat_frame(include_green_btn=True, lien_minh_active=True)
@@ -863,45 +862,30 @@ class TestRallyCases(unittest.TestCase):
         self.assertFalse(is_pop_d)
         self.assertEqual(len(self.mock_adb.taps), 0, "Chế độ Dune tuyệt đối không bao giờ bấm Nút X Type D!")
 
-        # 3. Chat có tab Thế Giới (xanh cyan) ở slot 1 (Y=0.07..0.18), Liên Minh ở slot 2 (Y=0.19..0.30) có icon khiên vàng
+        # 3. Đã tắt hoàn toàn tự bấm chuyển tab bên sidebar trái (kể cả khi slot 2 không sáng nền tím hay không thấy khiên vàng)
         shield_tpl = assets.get_lien_minh_tab_template()
         self.assertIsNotNone(shield_tpl)
         sc = self.gw_h / float(getattr(config, "RALLY_CHAT_TAB_REF_HEIGHT", 715.0))
         scaled_shield = cv2.resize(shield_tpl, (max(8, int(shield_tpl.shape[1] * sc)), max(8, int(shield_tpl.shape[0] * sc))))
         sh_s, sw_s = scaled_shield.shape[:2]
 
-        chat_world_tab = self._create_chat_frame(include_green_btn=False, lien_minh_active=False)
-        # Vẽ quả địa cầu cyan ở slot 1
-        chat_world_tab[int(self.gw_h * 0.09):int(self.gw_h * 0.16), int(self.gw_w * 0.06):int(self.gw_w * 0.14)] = (220, 180, 30)
-        # Vẽ slot 2 màu tím đang active + icon khiên vàng Liên Minh
-        chat_world_tab[int(self.gw_h * 0.20):int(self.gw_h * 0.29), int(self.gw_w * 0.04):int(self.gw_w * 0.17)] = (220, 60, 140)
+        chat_world_inactive = self._create_chat_frame(include_green_btn=False, lien_minh_active=False)
+        chat_world_inactive[int(self.gw_h * 0.09):int(self.gw_h * 0.16), int(self.gw_w * 0.06):int(self.gw_w * 0.14)] = (220, 180, 30)
         sy2 = int(self.gw_h * config.RALLY_CHAT_LIEN_MINH_TAB_Y_SLOT2) - sh_s // 2
         sx2 = int(self.gw_w * 0.105) - sw_s // 2
-        chat_world_tab[sy2:sy2 + sh_s, sx2:sx2 + sw_s] = scaled_shield
-        self.assertTrue(rally._is_lien_minh_tab_active(chat_world_tab))
-        bounds = rally._detect_lien_minh_tab_target_y(chat_world_tab)
-        self.assertIsNotNone(bounds)
-        self.assertAlmostEqual(bounds[2], config.RALLY_CHAT_LIEN_MINH_TAB_Y_SLOT2, delta=0.02)
-
-        # Nếu slot 2 chưa tím -> scan_and_join_chat_rallies phải bấm đúng vào slot 2 (khiên vàng), không bấm nhầm Thế Giới
-        chat_world_inactive = chat_world_tab.copy()
-        chat_world_inactive[int(self.gw_h * 0.20):int(self.gw_h * 0.29), int(self.gw_w * 0.04):int(self.gw_w * 0.17)] = (25, 25, 30)
         chat_world_inactive[sy2:sy2 + sh_s, sx2:sx2 + sw_s] = scaled_shield
-        self.assertFalse(rally._is_lien_minh_tab_active(chat_world_inactive))
         self.mock_adb.clear()
         with patch("modules.rally.safe_grab", side_effect=make_mock_grab(chat_world_inactive)):
             rally.scan_and_join_chat_rallies(None, self.vp, self.mock_adb, self.stop_event, allow_scroll=False)
-        self.assertEqual(len(self.mock_adb.taps), 1)
-        self.assertAlmostEqual(self.mock_adb.taps[0][1] / self.gw_h, config.RALLY_CHAT_LIEN_MINH_TAB_Y_SLOT2, delta=0.02)
+        self.assertEqual(len(self.mock_adb.taps), 0, "Đã tắt tự chuyển tab -> tuyệt đối không bấm vào sidebar trái!")
 
-        # 4. Tuyệt đối KHÔNG bấm mù slot 1/2 nếu không thấy icon khiên vàng (VD: quá nhiều tin nhắn lạ đẩy tuột Liên Minh)
+        # 4. Không có icon khiên vàng trên sidebar cũng tuyệt đối KHÔNG bấm vào bất kỳ tab nào
         chat_no_shield = self._create_chat_frame(include_green_btn=False, lien_minh_active=False)
         chat_no_shield[int(self.gw_h * 0.08):int(self.gw_h * 0.17), int(self.gw_w * 0.05):int(self.gw_w * 0.15)] = (200, 180, 120)
-        self.assertIsNone(rally._detect_lien_minh_tab_target_y(chat_no_shield))
         self.mock_adb.clear()
         with patch("modules.rally.safe_grab", side_effect=make_mock_grab(chat_no_shield)):
             rally.scan_and_join_chat_rallies(None, self.vp, self.mock_adb, self.stop_event, allow_scroll=False)
-        self.assertEqual(len(self.mock_adb.taps), 0, "Không khớp khiên vàng thì tuyệt đối KHÔNG được bấm mù vào slot người lạ!")
+        self.assertEqual(len(self.mock_adb.taps), 0, "Tuyệt đối KHÔNG bấm vào sidebar trái khi đang camp Chat!")
 
     def test_case_21_ignore_user_green_chat_bubbles(self):
         """Bong bóng chat màu xanh nõn chuối của người dùng (dài hoặc ngắn) không bao giờ bị nhầm là nút Tham gia."""
@@ -939,41 +923,27 @@ class TestRallyCases(unittest.TestCase):
             self.assertEqual(len(btns_97), 1)
             self.assertAlmostEqual(btns_97[0][1] / img_97.shape[0], 0.708, delta=0.03)
 
-    def test_case_22_lien_minh_tab_below_tradecard_stranger_dm(self):
-        """Khi tradecard / tin nhắn người lạ nhảy lên slot 1-2 đẩy Liên Minh xuống slot 3 -> KHÔNG bấm nhầm tradecard!"""
+    def test_case_22_no_auto_click_sidebar_tabs_in_goldrush_or_dm(self):
+        """Đã tắt hẳn tự bấm chuyển tab sidebar: kể cả khi mở sẵn 'Phe Xanh Lam' (Gold Rush) hay có tradecard/DM ở trên -> 0 tap sidebar."""
         shield_tpl = assets.get_lien_minh_tab_template()
         self.assertIsNotNone(shield_tpl)
         scale = self.gw_h / float(getattr(config, "RALLY_CHAT_TAB_REF_HEIGHT", 715.0))
         scaled_shield = cv2.resize(shield_tpl, (max(8, int(shield_tpl.shape[1] * scale)), max(8, int(shield_tpl.shape[0] * scale))))
         sh, sw = scaled_shield.shape[:2]
 
-        # Tạo khung Chat: slot 1 là tradecard, slot 2 là tin nhắn người lạ, slot 3 (Y ~ 0.36) là Liên Minh đang tím sẵn
-        chat_tradecard_top = self._create_chat_frame(include_green_btn=False, lien_minh_active=False)
-        # Vẽ avatar giả ở slot 1 và slot 2
-        chat_tradecard_top[int(self.gw_h * 0.08):int(self.gw_h * 0.17), int(self.gw_w * 0.05):int(self.gw_w * 0.15)] = (200, 180, 120)
-        chat_tradecard_top[int(self.gw_h * 0.20):int(self.gw_h * 0.29), int(self.gw_w * 0.05):int(self.gw_w * 0.15)] = (120, 160, 220)
-        # Vẽ nền tím active ở slot 3 + dán đúng icon khiên vàng Liên Minh
-        chat_tradecard_top[int(self.gw_h * 0.31):int(self.gw_h * 0.42), int(self.gw_w * 0.04):int(self.gw_w * 0.17)] = (220, 60, 140)
-        sy = int(self.gw_h * 0.365) - sh // 2
+        # Mô phỏng tab "Phe Xanh ..." trong Gold Rush (nền xanh-tím nhạt BGR=(138, 87, 85), HSV Hue ~ 119) ở slot 4
+        chat_blue_faction = self._create_chat_frame(include_green_btn=False, lien_minh_active=False)
+        chat_blue_faction[int(self.gw_h * 0.08):int(self.gw_h * 0.17), int(self.gw_w * 0.05):int(self.gw_w * 0.15)] = (200, 180, 120)
+        chat_blue_faction[int(self.gw_h * 0.29):int(self.gw_h * 0.40), int(self.gw_w * 0.04):int(self.gw_w * 0.17)] = (138, 87, 85)
+        sy = int(self.gw_h * 0.344) - sh // 2
         sx = int(self.gw_w * 0.105) - sw // 2
-        chat_tradecard_top[sy:sy+sh, sx:sx+sw] = scaled_shield
+        chat_blue_faction[sy:sy + sh, sx:sx + sw] = scaled_shield
 
-        # Đã đứng sẵn ở Liên Minh (slot 3 tím) -> _is_lien_minh_tab_active PHẢI là True (không được swap lên tradecard!)
-        self.assertTrue(rally._is_lien_minh_tab_active(chat_tradecard_top))
-        _, _, target_y = rally._detect_lien_minh_tab_target_y(chat_tradecard_top)
-        self.assertAlmostEqual(target_y, 0.365, delta=0.03)
-
-        # Nếu đang đứng nhầm ở tradecard (slot 1 tím, slot 3 không tím) -> phải bấm chuyển đúng xuống slot 3 (Liên Minh)
-        chat_on_tradecard = chat_tradecard_top.copy()
-        chat_on_tradecard[int(self.gw_h * 0.31):int(self.gw_h * 0.42), int(self.gw_w * 0.04):int(self.gw_w * 0.17)] = (25, 25, 30)
-        chat_on_tradecard[sy:sy+sh, sx:sx+sw] = scaled_shield
-        chat_on_tradecard[int(self.gw_h * 0.08):int(self.gw_h * 0.17), int(self.gw_w * 0.04):int(self.gw_w * 0.17)] = (220, 60, 140)
-        self.assertFalse(rally._is_lien_minh_tab_active(chat_on_tradecard))
         self.mock_adb.clear()
-        with patch("modules.rally.safe_grab", side_effect=make_mock_grab(chat_on_tradecard)):
-            rally.scan_and_join_chat_rallies(None, self.vp, self.mock_adb, self.stop_event, allow_scroll=False)
-        self.assertEqual(len(self.mock_adb.taps), 1)
-        self.assertAlmostEqual(self.mock_adb.taps[0][1] / self.gw_h, 0.365, delta=0.03)
+        with patch("modules.rally.safe_grab", side_effect=make_mock_grab(chat_blue_faction)):
+            res = rally.scan_and_join_chat_rallies(None, self.vp, self.mock_adb, self.stop_event, allow_scroll=False)
+        self.assertEqual(res, "NONE")
+        self.assertEqual(len(self.mock_adb.taps), 0, "Không được bấm lặp vào tab Phe Xanh Lam trên sidebar!")
 
     def test_case_23_high_multi_rally_sheet_with_bottom_x_even_when_type_d_disabled(self):
         """Bảng 2+ Rally (總攻) có thanh đen + nút [X] trắng ở đáy -> Phải bấm chính tâm [X] kể cả khi allow_type_d_close_x=False."""
@@ -1099,7 +1069,6 @@ class TestRallyCases(unittest.TestCase):
             scale_e = max(w_e / 443.0, h_e / 761.0)
             img_ee = raw_ee[int(32 * scale_e):h_e, 0:w_e - int(50 * scale_e)]
             self.assertTrue(rally._is_chat_open(img_ee))
-            self.assertTrue(rally._is_lien_minh_tab_active(img_ee), "Tab Liên Minh Zaplet phải được nhận diện đúng")
             btns_ee = rally._find_chat_join_buttons(img_ee)
             self.assertEqual(len(btns_ee), 1, "Ảnh thật Cồn Cát(28, 14) phải bắt được đúng 1 nút Tham gia")
             self.assertAlmostEqual(btns_ee[0][1] / img_ee.shape[0], 0.731, delta=0.04)

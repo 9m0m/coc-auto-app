@@ -12,7 +12,6 @@ import numpy as np
 import mss
 
 import config
-import assets
 from core.viewport import (
     screen_to_android,
     post_background_click,
@@ -1032,107 +1031,6 @@ def _is_chat_open(screen_crop: np.ndarray) -> bool:
     return light_ratio >= float(getattr(config, "RALLY_CHAT_BODY_LIGHT_RATIO", 0.42))
 
 
-def _detect_lien_minh_tab_target_y(screen_crop: np.ndarray) -> Optional[Tuple[float, float, float]]:
-    """
-    Xác định chính xác vị trí tab 'Liên Minh' bên trái khung Chat bằng nhận diện icon khiên vàng
-    trên toàn sidebar (Y: 0.06..0.85, bao gồm cả slot 1..6 khi bị Thế Giới / tradecard / người lạ đẩy xuống).
-    Trả về None nếu không khớp chắc chắn icon khiên vàng — TUYỆT ĐỐI không đoán mù slot 1/2.
-    """
-    if screen_crop is None or screen_crop.size == 0:
-        return None
-
-    shield_tpl = assets.get_lien_minh_tab_template()
-    if shield_tpl is None or shield_tpl.size == 0:
-        return None
-
-    gh, gw = screen_crop.shape[:2]
-    sb_y1 = max(0, int(gh * 0.06))
-    sb_y2 = max(sb_y1 + 10, int(gh * float(getattr(config, "RALLY_CHAT_TAB_SCAN_Y_MAX", 0.850))))
-    sb_x2 = max(10, int(gw * 0.21))
-    sidebar = screen_crop[sb_y1:sb_y2, 0:sb_x2]
-    if sidebar.size == 0:
-        return None
-
-    ref_h = float(getattr(config, "RALLY_CHAT_TAB_REF_HEIGHT", 715.0))
-    base_sc = float(gh) / ref_h if ref_h > 0 else 1.0
-    match_thresh = float(getattr(config, "RALLY_CHAT_TAB_MATCH_THRESHOLD", 0.68))
-    gray_thresh = float(getattr(config, "RALLY_CHAT_TAB_GRAY_MATCH_THRESHOLD", 0.78))
-    gold_min_ratio = float(getattr(config, "RALLY_CHAT_TAB_GOLD_MIN_RATIO", 0.15))
-    lower_gold = np.array(getattr(config, "HSV_CHAT_CARD_GOLD_LOWER", [12, 80, 100]), dtype=np.uint8)
-    upper_gold = np.array(getattr(config, "HSV_CHAT_CARD_GOLD_UPPER", [34, 255, 255]), dtype=np.uint8)
-
-    sidebar_gray = cv2.cvtColor(sidebar, cv2.COLOR_BGR2GRAY)
-    tpl_gray = cv2.cvtColor(shield_tpl, cv2.COLOR_BGR2GRAY) if len(shield_tpl.shape) == 3 else shield_tpl
-
-    best_score = 0.0
-    best_cy_px = 0
-    best_gray_score = 0.0
-    best_gray_cy_px = 0
-    tpl_h, tpl_w = shield_tpl.shape[:2]
-    for mult in (0.85, 0.95, 1.00, 1.05, 1.15, 1.30):
-        cur_sc = base_sc * mult
-        cur_tw = max(8, int(tpl_w * cur_sc))
-        cur_th = max(8, int(tpl_h * cur_sc))
-        if cur_tw >= sidebar.shape[1] or cur_th >= sidebar.shape[0]:
-            continue
-        interp = cv2.INTER_AREA if cur_sc < 1.0 else cv2.INTER_LINEAR
-        scaled = cv2.resize(shield_tpl, (cur_tw, cur_th), interpolation=interp)
-        res = cv2.matchTemplate(sidebar, scaled, cv2.TM_CCOEFF_NORMED)
-        _, max_v, _, max_l = cv2.minMaxLoc(res)
-        if max_v > best_score:
-            best_score = float(max_v)
-            best_cy_px = int(sb_y1 + max_l[1] + cur_th // 2)
-
-        scaled_gray = cv2.resize(tpl_gray, (cur_tw, cur_th), interpolation=interp)
-        res_gray = cv2.matchTemplate(sidebar_gray, scaled_gray, cv2.TM_CCOEFF_NORMED)
-        _, max_gv, _, max_gl = cv2.minMaxLoc(res_gray)
-        if max_gv >= gray_thresh and float(max_gv) > best_gray_score:
-            gx, gy = int(max_gl[0]), int(max_gl[1])
-            patch = sidebar[gy:gy + cur_th, gx:gx + cur_tw]
-            if patch.size > 0:
-                hsv_p = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
-                gold_ratio = float(np.count_nonzero(cv2.inRange(hsv_p, lower_gold, upper_gold))) / float(
-                    max(1, patch.shape[0] * patch.shape[1])
-                )
-                if gold_ratio >= gold_min_ratio:
-                    best_gray_score = float(max_gv)
-                    best_gray_cy_px = int(sb_y1 + gy + cur_th // 2)
-
-    if best_score >= match_thresh and best_cy_px > 0:
-        cy_rel = float(best_cy_px) / float(max(1, gh))
-        return max(0.05, cy_rel - 0.055), min(0.86, cy_rel + 0.055), cy_rel
-    if best_gray_score >= gray_thresh and best_gray_cy_px > 0:
-        cy_rel = float(best_gray_cy_px) / float(max(1, gh))
-        return max(0.05, cy_rel - 0.055), min(0.86, cy_rel + 0.055), cy_rel
-    return None
-
-
-def _is_chat_tab_roi_purple(screen_crop: np.ndarray, y1_rel: float, y2_rel: float) -> bool:
-    """Kiểm tra vùng tab trong [y1_rel..y2_rel] trên sidebar trái có đang sáng nền tím không."""
-    if screen_crop is None or screen_crop.size == 0:
-        return False
-    gh, gw = screen_crop.shape[:2]
-    x1 = max(0, min(gw - 1, int(gw * getattr(config, "RALLY_CHAT_TAB_REL_X_MIN", 0.030))))
-    x2 = max(x1 + 1, min(gw, int(gw * getattr(config, "RALLY_CHAT_TAB_REL_X_MAX", 0.180))))
-    y1 = max(0, min(gh - 1, int(gh * y1_rel)))
-    y2 = max(y1 + 1, min(gh, int(gh * y2_rel)))
-    tab_roi = screen_crop[y1:y2, x1:x2]
-    if tab_roi.size == 0:
-        return False
-    hsv_tab = cv2.cvtColor(tab_roi, cv2.COLOR_BGR2HSV)
-    purple_mask = cv2.inRange(hsv_tab, np.array([120, 80, 120], dtype=np.uint8), np.array([155, 255, 255], dtype=np.uint8))
-    purple_ratio = float(np.count_nonzero(purple_mask)) / float(max(1, tab_roi.shape[0] * tab_roi.shape[1]))
-    return purple_ratio >= float(getattr(config, "RALLY_CHAT_TAB_PURPLE_RATIO", 0.28))
-
-
-def _is_lien_minh_tab_active(screen_crop: np.ndarray) -> bool:
-    """Kiểm tra tab 'Liên Minh' (khớp icon khiên vàng thật) có đang được chọn (nền tím) không."""
-    bounds = _detect_lien_minh_tab_target_y(screen_crop)
-    if bounds is None:
-        return False
-    return _is_chat_tab_roi_purple(screen_crop, bounds[0], bounds[1])
-
-
 def _has_purple_rally_card_above(screen_crop: np.ndarray, btn_y: int) -> bool:
     """
     Xác nhận phía trên nút xanh có phần thẻ Rally:
@@ -1445,7 +1343,8 @@ def scan_and_join_chat_rallies(
     allow_scroll: bool = True,
 ) -> str:
     """
-    Quét Rally trong tab 'Liên Minh' khi đang camp trong khung Chat:
+    Quét Rally trong khung Chat đang mở (mặc định mở từ sự kiện Gold Rush / Sa Hải đã ở đúng kênh):
+    - Không tự bấm chuyển tab bên sidebar trái để tránh bấm lặp/nhầm tab.
     1. Kiểm tra đáy Chat (tin mới nhất).
     2. Nếu allow_scroll=True và chưa thấy nút xanh -> Vuốt lên xem tin cũ để bắt Rally bị trôi,
        nếu không thấy thì vuốt xuống lại đáy Chat.
@@ -1457,20 +1356,6 @@ def scan_and_join_chat_rallies(
     frame = safe_grab(sct, {"left": gw_l, "top": gw_t, "width": gw_w, "height": gw_h})
     if frame is None or not _is_chat_open(frame):
         return "NOT_CHAT"
-
-    # Chỉ chuyển tab sang 'Liên Minh' khi nhận diện CHẮC CHẮN icon chiếc khiên vàng (tuyệt đối không bấm mù slot 1/2)
-    tab_bounds = _detect_lien_minh_tab_target_y(frame)
-    if tab_bounds is not None:
-        y1_rel, y2_rel, target_tab_y = tab_bounds
-        if not _is_chat_tab_roi_purple(frame, y1_rel, y2_rel):
-            tab_x = int(gw_l + gw_w * getattr(config, "RALLY_CHAT_LIEN_MINH_TAB_X", 0.110))
-            tab_y = int(gw_t + gw_h * target_tab_y)
-            _adb_tap(adb, vp, tab_x, tab_y, "Chuyển sang tab Liên Minh", log_cb)
-            if _sleep(float(getattr(config, "RALLY_DELAY_AFTER_TAB_CLICK", 0.75)), stop_event):
-                return "STOPPED"
-            frame = safe_grab(sct, {"left": gw_l, "top": gw_t, "width": gw_w, "height": gw_h})
-            if frame is None:
-                return "NONE"
 
     # Nhịp 1: Quét đáy Chat (tin nhắn mới nhất)
     btns = _filter_chat_buttons_by_cooldown(_find_chat_join_buttons(frame), frame, gw_h, log_cb)
